@@ -76,7 +76,7 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * amcrest-console/console.py - phase 1 CLI: `--ip`, optional `--model`
   override (auto-detected at login), LAN bind (`--bind`, `--allow-host`), root
   URL, reachability check, browser launch, `--state-dir`/`--state-file`/
-  `--backup-dir`, protocol logging to `<state-dir>/log-<slug>.log` with
+  `--backup-dir`, protocol logging to `<state-dir>/log-<ip>.log` with
   `--log-level`/`--log-file`; phase 4b `--noui --config {read,write}`
   with `--config-file`, `--dry-run`, `--include-secrets`, `--pano-config`,
   `--password-env`; firmware query `--noui --firmware` (RPC2
@@ -117,8 +117,8 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   boundaries, invalid shapes, revision
 * amcrest-console/tests/test_state.py - mirror tests: slug/path, atomic write,
   0600, redaction, corrupt/schema quarantine
-* amcrest-console/tests/test_console.py - CLI tests: default `log-<slug>.log`,
-  IP fallback, `--log-file` override, parent creation, 0600, bind/allow-host,
+* amcrest-console/tests/test_console.py - CLI tests: default `log-<ip>.log`,
+  `--log-file` override, parent creation, 0600, bind/allow-host,
   backup-dir forwarding, LAN URL listing
 * amcrest-console/tests/test_schemas.py - section/field metadata, secret and
   dangerous flags, validation/normalization tests
@@ -126,10 +126,10 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
    rejection of non-writable/unknown fields, RPC2 table conversion tests
  * amcrest-console/tests/test_configfile.py - phase 4b config read/write,
    Network-section mismatch guard, writable filtering, plan/verify/abort tests
- * amcrest-console/cameras/ - per-camera JSON mirrors, `config-<slug>.json`
-   exports, and `log-<slug>.log` protocol logs (runtime; gitignored)
+ * amcrest-console/cameras/ - per-camera JSON mirrors, `config-<ip>.json`
+   exports, and `log-<ip>.log` protocol logs (runtime; gitignored)
 * amcrest-console/backups/ - sanitized pre-write config backups
-  `<slug>-<timestamp>.json` (runtime; gitignored)
+  `<ip>-<timestamp>.json` (runtime; gitignored)
 * amcrest-console/fixtures/ - local discovery output (snapshots/configs; gitignored)
 
 ## docker-vsftpd/

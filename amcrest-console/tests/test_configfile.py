@@ -217,9 +217,8 @@ class BackupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path, doc = configfile.write_backup(
                 client,
-                {"name": "cam-test", "host": "192.168.2.10", "port": 80},
+                {"name": "192.168.2.10", "host": "192.168.2.10", "port": 80},
                 Path(tmp),
-                "cam-test",
                 "192.168.2.10",
             )
             self.assertTrue(path.exists())
@@ -232,7 +231,7 @@ class BackupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(CameraError):
                 configfile.write_backup(
-                    client, {"name": "cam-test"}, Path(tmp), "cam-test", "1.2.3.4"
+                    client, {"name": "1.2.3.4"}, Path(tmp), "1.2.3.4"
                 )
 
 
@@ -534,12 +533,12 @@ class ApplyDocumentTests(unittest.TestCase):
 
 class DocumentPathTests(unittest.TestCase):
     def test_default_config_file_path(self):
-        path = configfile.document_path(Path("/tmp/state"), "Cam 01!", "10.0.0.1")
-        self.assertEqual(path, Path("/tmp/state/config-cam-01.json"))
+        path = configfile.document_path(Path("/tmp/state"), "10.0.0.1")
+        self.assertEqual(path, Path("/tmp/state/config-10.0.0.1.json"))
 
-    def test_falls_back_to_host(self):
-        path = configfile.document_path(Path("/tmp/state"), None, "192.168.2.129")
-        self.assertEqual(path.name, "config-192.168.2.129.json")
+    def test_ipv6_host_is_slugified(self):
+        path = configfile.document_path(Path("/tmp/state"), "fe80::1")
+        self.assertEqual(path.name, "config-fe80-1.json")
 
 
 class OrderedSectionsTests(unittest.TestCase):

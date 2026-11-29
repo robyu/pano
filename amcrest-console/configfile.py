@@ -134,7 +134,6 @@ def write_backup(
     client: CameraClient,
     camera_meta: Dict[str, Any],
     backup_dir: Path,
-    name: str,
     host: str,
 ) -> Tuple[Path, Dict[str, Any]]:
     """Write a complete pre-write backup; fail if any section cannot be read."""
@@ -146,7 +145,7 @@ def write_backup(
         raise CameraError(
             "cannot create a complete pre-write backup: {}".format(detail)
         )
-    path = state.backup_path(backup_dir, name, host)
+    path = state.backup_path(backup_dir, host)
     try:
         state.save(path, doc)
     except OSError as error:
@@ -157,9 +156,9 @@ def write_backup(
     return path, doc
 
 
-def document_path(state_dir: Path, name: Optional[str], host: str) -> Path:
-    """Default ``--config-file`` path, ``<state-dir>/config-<slug>.json``."""
-    return Path(state_dir) / "config-{}.json".format(state.slugify(name or host))
+def document_path(state_dir: Path, host: str) -> Path:
+    """Default ``--config-file`` path, ``<state-dir>/config-<host>.json``."""
+    return Path(state_dir) / "config-{}.json".format(state.slugify(host))
 
 
 def load_document(path: Path) -> Dict[str, Any]:

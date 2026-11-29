@@ -136,14 +136,13 @@ class ConsoleServer(ThreadingHTTPServer):
         self,
         address: Tuple[str, int],
         camera_config: Dict[str, Any],
-        name: Optional[str] = None,
         state_path: Optional[Path] = None,
         allow_hosts: Optional[list] = None,
         backup_dir: Optional[Path] = None,
     ) -> None:
         super().__init__(address, ConsoleHandler)
         self.camera_config = camera_config
-        self.name = name or str(camera_config.get("host") or "camera")
+        self.name = str(camera_config.get("host") or "camera")
         self.state_path = Path(state_path) if state_path else None
         self.backup_dir = (
             Path(backup_dir) if backup_dir else state.DEFAULT_BACKUP_DIR
@@ -370,7 +369,6 @@ class ConsoleServer(ThreadingHTTPServer):
             client,
             self.camera_meta(),
             self.backup_dir,
-            self.name,
             str(self.camera_config.get("host") or ""),
         )
 

@@ -98,7 +98,7 @@ class PanoConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pano.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
-            camera = discover.load_pano_camera(path, "192.168.2.123", None)
+            camera = discover.load_pano_camera(path, "192.168.2.123")
         self.assertEqual(camera["name"], "cam-03")
         self.assertEqual(camera["user"], "admin")
         self.assertEqual(camera["password"], "p@ss")
@@ -117,7 +117,7 @@ class PanoConfigTests(unittest.TestCase):
             path = Path(tmp) / "pano.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaises(discover.CameraError):
-                discover.load_pano_camera(path, "192.168.2.123", None)
+                discover.load_pano_camera(path, "192.168.2.123")
 
     def test_loads_model(self):
         payload = {
@@ -133,8 +133,15 @@ class PanoConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pano.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
-            camera = discover.load_pano_camera(path, "192.168.2.123", None)
+            camera = discover.load_pano_camera(path, "192.168.2.123")
         self.assertEqual(camera["model"], "amcrest-ip2m-842")
+
+
+class CliTests(unittest.TestCase):
+    def test_name_option_is_rejected(self):
+        with self.assertRaises(SystemExit) as caught:
+            discover.main(["--ip", "192.168.2.123", "--name", "cam-03"])
+        self.assertEqual(caught.exception.code, 2)
 
 
 class IdentityTests(unittest.TestCase):

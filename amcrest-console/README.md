@@ -20,13 +20,10 @@ writes `Network` settings.
 
 ```bash
 cd amcrest-console
-python3 console.py --ip 192.168.2.121 --name cam-01
+python3 console.py --ip 192.168.2.121
 ```
 
-The camera model is detected from the camera after login (`magicBox.cgi`), so
-`--model` is no longer required. It remains available as an override for
-unusual firmware or when you want to force the auth/delay defaults before the
-first login.
+The camera model is detected from the camera after login (`magicBox.cgi`).
 
 The console binds `0.0.0.0:8765` by default and prints the URLs to open:
 
@@ -90,12 +87,16 @@ so the first region aligns with the legacy mask. A window whose grid cannot be
 decoded (for example cam-05's 12-row variant) is listed as
 `region grid unavailable`.
 
-One JSON file per camera is kept in `cameras/<name>.json` (or the IP when no
-`--name` is given). The camera is the source of truth: the file is updated
-after every successful read and every verified write. If the camera is
-unreachable, the last mirror is shown marked stale and Apply is disabled.
-Secret-looking keys are redacted before anything is written, and mirrors are
-mode 0600. `cameras/` is gitignored.
+One JSON file per camera is kept in `cameras/<ip>.json`, where `<ip>` is the
+address given to `--ip` (IPv6 addresses are slugified, for example
+`fe80::1` becomes `fe80-1.json`). `--state-file` overrides the path. Logs,
+configuration exports, and pre-write backups are also named from the IP. The
+camera is the source of truth: the file is updated after every successful read
+and every verified write. If the camera is unreachable, the last mirror is
+shown marked stale and Apply is disabled. Secret-looking keys are redacted
+before anything is written, and mirrors are mode 0600. `cameras/` is
+gitignored. Mirrors created by older builds under a label (for example
+`cam-01.json`) are not read; rename them to `<ip>.json` or delete them.
 
 ## Configuration
 
@@ -139,7 +140,7 @@ python3 console.py --ip 192.168.2.129 --noui --config read
 python3 console.py --ip 192.168.2.129 --noui --config write
 
 # firmware version (safe on every model)
-python3 console.py --ip 192.168.2.121 --name cam-01 \
+python3 console.py --ip 192.168.2.121 \
   --model amcrest-ip2m-842 --noui --firmware
 ```
 
@@ -149,12 +150,13 @@ or combining the two. `--port`, `--bind`, `--allow-host`, and `--no-browser`
 are rejected in this mode.
 
 - `--config read` — reads every allowlisted section and writes one JSON file
-  (`<state-dir>/config-<name>.json` by default, or `--config-file`). The format
+  (`<state-dir>/config-<ip>.json` by default, or `--config-file`). This export
+  is separate from the `<ip>.json` mirror. The format
   is the same backup document produced by **Download backup**, so the two are
   interchangeable. The per-camera mirror is refreshed too.
 - `--config write` — reads the file, compares its `Network` section against the
   camera's, and, only if they match, applies the rest of the file.
-- `--config-file PATH` — default `<state-dir>/config-<slug>.json`.
+- `--config-file PATH` — default `<state-dir>/config-<ip>.json`.
 - `--dry-run` (`write` only) — print the planned changes without writing.
 - `--include-secrets` (`read` only) — store real secret values (for example
   `NAS[0].Password`) instead of `<redacted>`. The file stays mode 0600.
@@ -194,12 +196,12 @@ AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.129 --noui --config write
 Prints the camera's firmware version, build date, WEB version and serial:
 
 ```bash
-AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 --name cam-01 \
+AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \
   --model amcrest-ip2m-842 --noui --firmware
 ```
 
 ```text
-Camera: cam-01 (192.168.2.121)
+Camera: 192.168.2.121
 Model: amcrest-ip2m-842
 Firmware: 2.212.0000.2.R
 Build: 2016-08-11
@@ -223,13 +225,12 @@ IP2M units (`camera.skip_software_version`), so the browser UI shows
 
 ## Logging and diagnostics
 
-Logs are written at `INFO` by default to `cameras/log-<name>.log` (or
-`cameras/log-<ip>.log` when `--name` is omitted), inside `--state-dir` if one is
-given. The file is appended to and mode 0600. `--log-file` overrides the
-destination. For protocol debugging, raise the level:
+Logs are written at `INFO` by default to `cameras/log-<ip>.log`, inside
+`--state-dir` if one is given. The file is appended to and mode 0600.
+`--log-file` overrides the destination. For protocol debugging, raise the level:
 
 ```bash
-python3 console.py --ip 192.168.2.121 --name cam-01 \
+python3 console.py --ip 192.168.2.121 \
   --no-browser --log-level DEBUG
 ```
 
@@ -243,7 +244,7 @@ Useful checks when a write fails:
 
 ```bash
 rg -n "RPC2 login|CGI motion write|motion write verification|backoff|auth" \
-  cameras/log-cam-01.log
+  cameras/log-192.168.2.121.log
 ```
 
 ## Network access

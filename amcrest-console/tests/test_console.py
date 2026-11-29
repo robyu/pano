@@ -25,25 +25,19 @@ class LoggingTestCase(unittest.TestCase):
 
 
 class DefaultLogPathTests(LoggingTestCase):
-    def test_uses_name(self):
-        path = console.default_log_path(
-            Path("/tmp/state"), "cam-01", "192.168.2.121"
-        )
-        self.assertEqual(path, Path("/tmp/state/log-cam-01.log"))
-
-    def test_falls_back_to_host(self):
-        path = console.default_log_path(Path("/tmp/state"), None, "192.168.2.121")
+    def test_uses_host(self):
+        path = console.default_log_path(Path("/tmp/state"), "192.168.2.121")
         self.assertEqual(path, Path("/tmp/state/log-192.168.2.121.log"))
 
-    def test_slugifies_name(self):
-        path = console.default_log_path(Path("/tmp/state"), "Cam 01!", "10.0.0.1")
-        self.assertEqual(path.name, "log-cam-01.log")
+    def test_slugifies_host(self):
+        path = console.default_log_path(Path("/tmp/state"), "fe80::1")
+        self.assertEqual(path.name, "log-fe80-1.log")
 
 
 class SetupLoggingTests(LoggingTestCase):
     def test_creates_parent_and_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "nested" / "log-cam-01.log"
+            path = Path(tmp) / "nested" / "log-192.168.2.121.log"
             console.setup_logging("INFO", path)
             logging.getLogger("amcrest").info("hello")
             self.assertTrue(path.exists())
@@ -51,7 +45,7 @@ class SetupLoggingTests(LoggingTestCase):
 
     def test_file_mode_is_0600(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "log-cam-01.log"
+            path = Path(tmp) / "log-192.168.2.121.log"
             console.setup_logging("INFO", path)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
@@ -65,23 +59,14 @@ class MainLogDestinationTests(LoggingTestCase):
         ):
             return console.main(argv)
 
-    def test_default_path_uses_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc = self.run_main(
-                [
-                    "--ip",
-                    "192.168.2.121",
-                    "--name",
-                    "cam-01",
-                    "--state-dir",
-                    tmp,
-                    "--no-browser",
-                ]
+    def test_name_option_is_rejected(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.run_main(
+                ["--ip", "192.168.2.121", "--name", "cam-01", "--no-browser"]
             )
-            self.assertEqual(rc, 0)
-            self.assertTrue((Path(tmp) / "log-cam-01.log").exists())
+        self.assertEqual(caught.exception.code, 2)
 
-    def test_default_path_uses_ip_without_name(self):
+    def test_default_path_uses_ip(self):
         with tempfile.TemporaryDirectory() as tmp:
             rc = self.run_main(
                 [
@@ -102,8 +87,6 @@ class MainLogDestinationTests(LoggingTestCase):
                 [
                     "--ip",
                     "192.168.2.121",
-                    "--name",
-                    "cam-01",
                     "--state-dir",
                     tmp,
                     "--log-file",
@@ -113,7 +96,7 @@ class MainLogDestinationTests(LoggingTestCase):
             )
             self.assertEqual(rc, 0)
             self.assertTrue(custom.exists())
-            self.assertFalse((Path(tmp) / "log-cam-01.log").exists())
+            self.assertFalse((Path(tmp) / "log-192.168.2.121.log").exists())
 
     def test_state_file_does_not_move_log(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -121,8 +104,6 @@ class MainLogDestinationTests(LoggingTestCase):
                 [
                     "--ip",
                     "192.168.2.121",
-                    "--name",
-                    "cam-01",
                     "--state-dir",
                     tmp,
                     "--state-file",
@@ -131,7 +112,7 @@ class MainLogDestinationTests(LoggingTestCase):
                 ]
             )
             self.assertEqual(rc, 0)
-            self.assertTrue((Path(tmp) / "log-cam-01.log").exists())
+            self.assertTrue((Path(tmp) / "log-192.168.2.121.log").exists())
 
     def test_bind_and_allow_host_are_forwarded(self):
         fake_server = mock.MagicMock()
@@ -233,8 +214,6 @@ class BatchModeTests(LoggingTestCase):
         return [
             "--ip",
             "192.168.2.10",
-            "--name",
-            "cam-test",
             "--state-dir",
             str(self.state_dir),
             "--backup-dir",
@@ -247,14 +226,14 @@ class BatchModeTests(LoggingTestCase):
             "console.CameraClient", return_value=client
         ), mock.patch(
             "credentials.resolve_credentials",
-            return_value=("cam-test", "admin", "pw", ""),
+            return_value=("admin", "pw", ""),
         ), mock.patch(
             "console.ConsoleServer"
         ) as server_constructor:
             rc = console.main(self.base_argv(extra))
         return rc, server_constructor
 
-    def write_document(self, sections=None, name="config-cam-test.json"):
+    def write_document(self, sections=None, name="config-192.168.2.10.json"):
         path = self.state_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         doc = test_configfile.document(sections)
@@ -326,7 +305,7 @@ class BatchModeTests(LoggingTestCase):
         rc, server_constructor = self.run_console(["--noui", "--config", "read"])
         self.assertEqual(rc, 0)
         server_constructor.assert_not_called()
-        path = self.state_dir / "config-cam-test.json"
+        path = self.state_dir / "config-192.168.2.10.json"
         self.assertTrue(path.exists())
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -339,7 +318,7 @@ class BatchModeTests(LoggingTestCase):
     def test_read_redacts_secrets_by_default(self):
         self.run_console(["--noui", "--config", "read"])
         doc = json.loads(
-            (self.state_dir / "config-cam-test.json").read_text(encoding="utf-8")
+            (self.state_dir / "config-192.168.2.10.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             doc["sections"]["NAS"]["values"]["NAS[0].Password"], "<redacted>"
@@ -348,7 +327,7 @@ class BatchModeTests(LoggingTestCase):
     def test_read_include_secrets_stores_real_values(self):
         self.run_console(["--noui", "--config", "read", "--include-secrets"])
         doc = json.loads(
-            (self.state_dir / "config-cam-test.json").read_text(encoding="utf-8")
+            (self.state_dir / "config-192.168.2.10.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             doc["sections"]["NAS"]["values"]["NAS[0].Password"], "ftppass"
@@ -357,10 +336,14 @@ class BatchModeTests(LoggingTestCase):
     def test_read_updates_the_mirror(self):
         self.run_console(["--noui", "--config", "read"])
         mirror = json.loads(
-            (self.state_dir / "cam-test.json").read_text(encoding="utf-8")
+            (self.state_dir / "192.168.2.10.json").read_text(encoding="utf-8")
         )
         self.assertIn("MotionDetectConfig", mirror["configuration"])
         self.assertIn("Network", mirror["configuration"])
+
+    def test_mirror_is_named_by_ip(self):
+        self.run_console(["--noui", "--config", "read"])
+        self.assertTrue((self.state_dir / "192.168.2.10.json").exists())
 
     def test_read_uses_an_explicit_config_file(self):
         target = Path(self.tmp.name) / "elsewhere.json"
@@ -399,7 +382,7 @@ class BatchModeTests(LoggingTestCase):
     def test_write_aborts_when_the_file_has_no_network_section(self):
         doc = test_configfile.document()
         del doc["sections"]["Network"]
-        path = self.state_dir / "config-cam-test.json"
+        path = self.state_dir / "config-192.168.2.10.json"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc) + "\n", encoding="utf-8")
         rc, _server = self.run_console(["--noui", "--config", "write"])
@@ -431,13 +414,13 @@ class BatchModeTests(LoggingTestCase):
         self.assertEqual(
             self.client.motion_writes, [{"MotionDetect[0].Level": "5"}]
         )
-        backups = list(self.backup_dir.glob("cam-test-*.json"))
+        backups = list(self.backup_dir.glob("192.168.2.10-*.json"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(
             self.client.sections["NTP"]["NTP.Address"], "time.example"
         )
         mirror = json.loads(
-            (self.state_dir / "cam-test.json").read_text(encoding="utf-8")
+            (self.state_dir / "192.168.2.10.json").read_text(encoding="utf-8")
         )
         self.assertEqual(
             mirror["configuration"]["NTP"]["values"]["NTP.Address"],

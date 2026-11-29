@@ -29,15 +29,19 @@ class PathTests(StateTestCase):
         self.assertEqual(state.slugify(""), "camera")
 
     def test_one_file_per_camera(self):
-        first = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
-        second = state.mirror_path(self.dir, "cam-02", "192.168.2.122")
+        first = state.mirror_path(self.dir, "192.168.2.121")
+        second = state.mirror_path(self.dir, "192.168.2.122")
         self.assertNotEqual(first, second)
         self.assertEqual(first.parent, self.dir)
-        self.assertEqual(first.name, "cam-01.json")
+        self.assertEqual(first.name, "192.168.2.121.json")
 
-    def test_falls_back_to_host(self):
-        path = state.mirror_path(self.dir, None, "192.168.2.121")
+    def test_ipv4_uses_literal_ip(self):
+        path = state.mirror_path(self.dir, "192.168.2.121")
         self.assertEqual(path.name, "192.168.2.121.json")
+
+    def test_ipv6_is_slugified(self):
+        path = state.mirror_path(self.dir, "fe80::1")
+        self.assertEqual(path.name, "fe80-1.json")
 
 
 class SaveLoadTests(StateTestCase):
@@ -52,7 +56,7 @@ class SaveLoadTests(StateTestCase):
         )
 
     def test_save_load_round_trip(self):
-        path = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
+        path = state.mirror_path(self.dir, "192.168.2.121")
         state.save(path, self.sample())
         data = state.load(path)
         self.assertEqual(data["schema_version"], state.SCHEMA_VERSION)
@@ -62,13 +66,13 @@ class SaveLoadTests(StateTestCase):
         )
 
     def test_file_mode_is_private(self):
-        path = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
+        path = state.mirror_path(self.dir, "192.168.2.121")
         state.save(path, self.sample())
         mode = stat.S_IMODE(os.stat(str(path)).st_mode)
         self.assertEqual(mode, 0o600)
 
     def test_secrets_are_redacted(self):
-        path = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
+        path = state.mirror_path(self.dir, "192.168.2.121")
         state.save(path, self.sample(password="hunter2"))
         text = path.read_text(encoding="utf-8")
         self.assertNotIn("hunter2", text)
@@ -76,7 +80,7 @@ class SaveLoadTests(StateTestCase):
         self.assertEqual(data["configuration"]["NAS"]["Password"], "<redacted>")
 
     def test_no_temp_files_left(self):
-        path = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
+        path = state.mirror_path(self.dir, "192.168.2.121")
         state.save(path, self.sample())
         leftovers = [p.name for p in self.dir.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
@@ -99,15 +103,15 @@ class SaveLoadTests(StateTestCase):
         self.assertFalse(path.exists())
 
     def test_save_creates_lock_file(self):
-        path = state.mirror_path(self.dir, "cam-01", "192.168.2.121")
+        path = state.mirror_path(self.dir, "192.168.2.121")
         state.save(path, self.sample())
-        self.assertTrue((self.dir / "cam-01.json.lock").exists())
+        self.assertTrue((self.dir / "192.168.2.121.json.lock").exists())
 
 
 class BackupTests(StateTestCase):
     def sample(self):
         return state.new_backup(
-            {"name": "cam-01", "host": "192.168.2.121", "model": "IP2M-842"},
+            {"name": "192.168.2.121", "host": "192.168.2.121", "model": "IP2M-842"},
             {
                 "NTP": {"values": {"NTP.Address": "clock.isc.org"}, "revision": "a"},
                 "NAS": {
@@ -119,20 +123,20 @@ class BackupTests(StateTestCase):
 
     def test_backup_path_uses_slug_and_timestamp(self):
         path = state.backup_path(
-            self.dir, "cam-01", "192.168.2.121", stamp="20261106-120000"
+            self.dir, "192.168.2.121", stamp="20261106-120000"
         )
         self.assertEqual(path.parent, self.dir)
-        self.assertEqual(path.name, "cam-01-20261106-120000.json")
-
-    def test_backup_path_falls_back_to_host(self):
-        path = state.backup_path(
-            self.dir, None, "192.168.2.121", stamp="20261106-120000"
-        )
         self.assertEqual(path.name, "192.168.2.121-20261106-120000.json")
+
+    def test_backup_path_slugifies_ipv6_host(self):
+        path = state.backup_path(
+            self.dir, "fe80::1", stamp="20261106-120000"
+        )
+        self.assertEqual(path.name, "fe80-1-20261106-120000.json")
 
     def test_backup_metadata_and_redaction(self):
         path = state.backup_path(
-            self.dir, "cam-01", "192.168.2.121", stamp="20261106-120000"
+            self.dir, "192.168.2.121", stamp="20261106-120000"
         )
         state.save(path, self.sample())
         text = path.read_text(encoding="utf-8")
@@ -141,14 +145,14 @@ class BackupTests(StateTestCase):
         self.assertEqual(data["kind"], state.BACKUP_KIND)
         self.assertTrue(data["complete"])
         self.assertFalse(data["stale"])
-        self.assertEqual(data["camera"]["name"], "cam-01")
+        self.assertEqual(data["camera"]["name"], "192.168.2.121")
         self.assertEqual(
             data["sections"]["NAS"]["values"]["NAS[0].Password"], "<redacted>"
         )
 
     def test_backup_mode_is_private(self):
         path = state.backup_path(
-            self.dir, "cam-01", "192.168.2.121", stamp="20261106-120000"
+            self.dir, "192.168.2.121", stamp="20261106-120000"
         )
         state.save(path, self.sample())
         mode = stat.S_IMODE(os.stat(str(path)).st_mode)

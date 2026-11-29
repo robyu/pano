@@ -164,11 +164,11 @@ IP3M-943 firmware.
 ## Per-camera JSON mirror
 
 Implemented in phase 2 (`amcrest-console/state.py`). One file per camera:
-`amcrest-console/cameras/<slug>.json`, where the slug comes from `--name` or
-falls back to the camera IP. `--state-dir` and `--state-file` override the
-location; `cameras/` is gitignored. Protocol logs share the directory as
-`log-<slug>.log` (appended, mode 0600); `--log-file` overrides the destination.
-`--state-file` moves only the JSON mirror, not the log.
+`amcrest-console/cameras/<ip>.json`, keyed by the camera IP. `--state-dir` and
+`--state-file` override the location; `cameras/` is gitignored. Protocol logs
+share the directory as `log-<ip>.log` (appended, mode 0600); `--log-file`
+overrides the destination. `--state-file` moves only the JSON mirror, not the
+log.
 
 * `schema_version: 1` so later sections can be added under `configuration`
   without breaking old files.
@@ -189,7 +189,7 @@ location; `cameras/` is gitignored. Protocol logs share the directory as
   stored.
 * A corrupt or unsupported mirror is renamed to `<file>.bad-<timestamp>` and
   rebuilt from the camera rather than crashing.
-* Pre-write backups live in `amcrest-console/backups/<slug>-<timestamp>.json`
+* Pre-write backups live in `amcrest-console/backups/<ip>-<timestamp>.json`
   (mode 0600, sanitized, gitignored). Phase 3 writes them before Network/NAS
   applies; phase 4 extends backup/restore to every write.
 
@@ -197,7 +197,6 @@ location; `cameras/` is gitignored. Protocol logs share the directory as
 
 ```bash
 python3 console.py --ip 192.168.2.120 \
-  [--name cam-00] \
   [--user admin] \
   [--camera-port 80] \
   [--port 8765] \
@@ -213,7 +212,6 @@ python3 console.py --ip 192.168.2.120 --noui --config {read,write} \
 `discover.py`); the README and tests were updated with it.
 
 * `--ip` — **required**; validated with `ipaddress.ip_address`.
-* `--name` — optional display/backup label; defaults to the IP.
 * `--user` — optional username prefill for the browser login screen; default
   `admin`.
 * `--model` — optional override. Without it, the first authenticated login asks
@@ -227,7 +225,7 @@ python3 console.py --ip 192.168.2.120 --noui --config {read,write} \
 * `--state-file` — explicit mirror file for this camera, overriding the
   derived per-camera path.
 * `--log-level` — `DEBUG`, `INFO`, `WARNING`, or `ERROR`; default `INFO`.
-* `--log-file` — override the default `<state-dir>/log-<slug>.log` path.
+* `--log-file` — override the default `<state-dir>/log-<ip>.log` path.
 * `--backup-dir` — pre-write backup directory; default
   `amcrest-console/backups/`.
 
@@ -245,7 +243,7 @@ python3 console.py --ip 192.168.2.120 --noui --config {read,write} \
     over the union of keys, and abort with exit 7 (no writes issued) if anything
     differs: network changes must be made interactively. Otherwise write a
     complete pre-write backup and apply the remaining sections.
-* `--config-file` — default `<state-dir>/config-<slug>.json`.
+* `--config-file` — default `<state-dir>/config-<ip>.json`.
 * `--dry-run` — `write` only: print the planned changes, write nothing.
 * `--include-secrets` — `read` only: export real secret values instead of
   `<redacted>`.
@@ -306,8 +304,8 @@ amcrest-console/
   schemas.py            # phase 3 allowlisted sections/form metadata (implemented)
   configfile.py         # phase 4b --noui config read/write, network guard, shared apply core (implemented)
   credentials.py        # phase 4b pano-config/env/getpass credential lookup (implemented)
-  cameras/              # per-camera JSON mirrors + log-<slug>.log, gitignored (runtime)
-  config-<slug>.json    # --config read output, gitignored via cameras/ (runtime)
+  cameras/              # per-camera JSON mirrors + log-<ip>.log, gitignored (runtime)
+  config-<ip>.json      # --config read output, gitignored via cameras/ (runtime)
   cameras.example.json  # optional future multi-camera example; unused by MVP
   tests/test_discover.py  # phase 0 tests (implemented)
   tests/test_camera.py    # phase 1 client tests (implemented)
@@ -452,14 +450,14 @@ No arbitrary URL proxying; the camera host is fixed by `--camera-ip`.
 * Live smoke test completed successfully on 2026-11-06 (user-confirmed).
 
 **4. Backup/restore + safety (0.5–1 day)**
-* Pre-write backup to `amcrest-console/backups/<name>-<timestamp>.json`.
+* Pre-write backup to `amcrest-console/backups/<ip>-<timestamp>.json`.
 * Restore applies only differences, serializes writes with a short delay.
 * Abort on missing/unexpected response fields.
 
 **4b. Non-interactive mode (done 2026-11-08)**
 * `--noui --config {read,write}`; `--config` has no default and requires
   `--noui`. No port is bound, no browser is opened.
-* `read` dumps every allowlisted section to `<state-dir>/config-<slug>.json` in
+* `read` dumps every allowlisted section to `<state-dir>/config-<ip>.json` in
   the existing backup-document format and refreshes the mirror. Secrets are
   `<redacted>` unless `--include-secrets` (file stays 0600).
 * `write` compares the file's whole `Network` section against the camera's over

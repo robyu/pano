@@ -49,21 +49,18 @@ def slugify(value: str) -> str:
     return slug[:MAX_SLUG]
 
 
-def mirror_path(state_dir: Path, name: Optional[str], host: str) -> Path:
-    """Return the per-camera mirror path (one file per camera)."""
-    label = name or host
-    return Path(state_dir) / "{}.json".format(slugify(label))
+def mirror_path(state_dir: Path, host: str) -> Path:
+    """Return the per-camera mirror path, keyed by the camera IP (one file per camera)."""
+    return Path(state_dir) / "{}.json".format(slugify(host))
 
 
 def backup_path(
     backup_dir: Path,
-    name: Optional[str],
     host: str,
     stamp: Optional[str] = None,
 ) -> Path:
-    label = name or host
     stamp = stamp or datetime.now().strftime("%Y%m%d-%H%M%S")
-    return Path(backup_dir) / "{}-{}.json".format(slugify(label), stamp)
+    return Path(backup_dir) / "{}-{}.json".format(slugify(host), stamp)
 
 
 def new_backup(

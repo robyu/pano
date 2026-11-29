@@ -411,7 +411,6 @@ class ServerTestCase(unittest.TestCase):
         self.server = server.ConsoleServer(
             ("127.0.0.1", 0),
             config,
-            name="cam-test",
             state_path=self.state_path,
             backup_dir=self.backup_dir,
         )
@@ -585,7 +584,7 @@ class LoginTests(ServerTestCase):
         )
         self.assertEqual(status, 200)
         info = json.loads(body)
-        self.assertEqual(info["name"], "cam-test")
+        self.assertEqual(info["name"], "127.0.0.1")
         self.assertEqual(info["device_type"], "IP2M-842")
         self.assertEqual(info["auth"], "basic")
 
@@ -814,7 +813,7 @@ class MotionTests(ServerTestCase):
         )
         self.assertEqual(status, 200)
         result = json.loads(body)
-        self.assertEqual(result["state"]["camera"]["name"], "cam-test")
+        self.assertEqual(result["state"]["camera"]["name"], "127.0.0.1")
 
 
 class StaticTests(ServerTestCase):
@@ -1111,7 +1110,7 @@ class ConfigTests(ServerTestCase):
         self.assertTrue(result["verified"])
         self.assertTrue(result["backup"])
         self.assertTrue(Path(result["backup"]).exists())
-        backups = list(self.backup_dir.glob("cam-test-*.json"))
+        backups = list(self.backup_dir.glob("127.0.0.1-*.json"))
         self.assertEqual(len(backups), 1)
         saved = state.load(self.state_path)
         self.assertEqual(

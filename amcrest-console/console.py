@@ -53,26 +53,26 @@ examples:
 
   1. interactive web console (default): binds 0.0.0.0:8765, prints LAN URLs,
      and opens a browser. Credentials are entered in the browser login screen.
-       python3 console.py --ip 192.168.2.121 --name cam-01
+       python3 console.py --ip 192.168.2.121
 
   2. non-interactive config read: dump every allowlisted section to
-     cameras/config-cam-01.json for offline editing. No port is bound.
+     cameras/config-192.168.2.121.json for offline editing. No port is bound.
        AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
-         --name cam-01 --noui --config read
+         --noui --config read
 
   3. non-interactive config write: apply an edited file back to the camera.
      The file's Network section must match the camera exactly.
        AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
-         --name cam-01 --noui --config write \\
-         --config-file cameras/config-cam-01.json
+         --noui --config write \\
+         --config-file cameras/config-192.168.2.121.json
 
       preview the same run without writing anything:
-        python3 console.py --ip 192.168.2.121 --name cam-01 \\
+        python3 console.py --ip 192.168.2.121 \\
           --noui --config write --dry-run
 
   4. firmware version, safe on every model:
         AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
-          --name cam-01 --model amcrest-ip2m-842 --noui --firmware
+          --model amcrest-ip2m-842 --noui --firmware
 
 credentials for --noui: --pano-config, then $AMCREST_PASSWORD (see
 --password-env), then an interactive prompt when stdin is a terminal.
@@ -87,7 +87,6 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--ip", required=True, help="camera IPv4/IPv6 address")
-    parser.add_argument("--name", help="camera label (default: the IP)")
     parser.add_argument("--user", default="admin", help="username prefill")
     parser.add_argument("--camera-port", type=int, default=80)
     parser.add_argument(
@@ -145,7 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--log-file",
-        help="override the default <state-dir>/log-<slug>.log path",
+        help="override the default <state-dir>/log-<ip>.log path",
     )
     parser.add_argument(
         "--noui",
@@ -174,7 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config-file",
         help=(
             "configuration file for --config (default: "
-            "<state-dir>/config-<slug>.json)"
+            "<state-dir>/config-<ip>.json)"
         ),
     )
     parser.add_argument(
@@ -262,11 +261,9 @@ def setup_logging(level: str, log_file: Path) -> logging.Logger:
     return logger
 
 
-def default_log_path(
-    state_dir: Path, name: Optional[str], host: str
-) -> Path:
-    """Return the default per-camera log path, ``log-<slug>.log``."""
-    return Path(state_dir) / "log-{}.log".format(state.slugify(name or host))
+def default_log_path(state_dir: Path, host: str) -> Path:
+    """Return the default per-camera log path, ``log-<host>.log``."""
+    return Path(state_dir) / "log-{}.log".format(state.slugify(host))
 
 
 def check_reachable(host: str, port: int, timeout: float) -> Optional[str]:
@@ -296,7 +293,6 @@ def console_urls(bind_host: str, port: int) -> List[str]:
 
 def camera_meta(
     camera_config: Dict[str, Any],
-    name: str,
     state_path: Optional[Path],
     client: Optional[CameraClient] = None,
 ) -> Dict[str, Any]:
@@ -320,7 +316,7 @@ def camera_meta(
         except CameraError:
             pass
     return {
-        "name": name,
+        "name": camera_config.get("host"),
         "host": camera_config.get("host"),
         "port": int(camera_config.get("port", 80)),
         "model": model,
@@ -389,7 +385,7 @@ def batch_config_read(
     keys = sum(
         len(payload.get("values") or {}) for payload in sections.values()
     )
-    print("Camera: {} ({})".format(meta.get("name"), meta.get("host")))
+    print("Camera: {}".format(meta.get("host")))
     if meta.get("model"):
         print("Model: {}  Firmware: {}".format(
             meta.get("model"), meta.get("firmware") or "(unknown)"
@@ -460,7 +456,7 @@ def batch_config_write(
         )
         return EXIT_NETWORK_DIFF
 
-    print("Camera: {} ({})".format(meta.get("name"), meta.get("host")))
+    print("Camera: {}".format(meta.get("host")))
     print("Config file: {}".format(config_path))
     print(
         "Network: matches the camera ({} keys)".format(
@@ -492,7 +488,6 @@ def batch_config_write(
             client,
             meta,
             backup_dir,
-            str(meta.get("name")),
             str(meta.get("host") or ""),
         )
     except CameraError as error:
@@ -564,7 +559,7 @@ def build_client(
 ) -> Tuple[Optional[CameraClient], Optional[int]]:
     """Resolve credentials and build the client for a --noui run."""
     try:
-        _name, user, password, model = credentials.resolve_credentials(args)
+        user, password, model = credentials.resolve_credentials(args)
     except CameraError as error:
         print("cannot resolve credentials: {}".format(error), file=sys.stderr)
         return None, EXIT_CREDENTIALS
@@ -606,7 +601,6 @@ def login_client(
 def firmware_version(
     client: CameraClient,
     camera_config: Dict[str, Any],
-    name: str,
     state_path: Optional[Path],
 ) -> int:
     """Print the firmware version without touching the getSoftwareVersion CGI."""
@@ -618,7 +612,7 @@ def firmware_version(
         )
         return EXIT_UNREACHABLE
 
-    print("Camera: {} ({})".format(name, camera_config.get("host")))
+    print("Camera: {}".format(camera_config.get("host")))
     print("Model: {}".format(camera_config.get("model") or "(unknown)"))
     print("Firmware: {}".format(version.get("software") or "(unknown)"))
     if version.get("build"):
@@ -628,9 +622,7 @@ def firmware_version(
     if version.get("serial"):
         print("Serial: {}".format(version["serial"]))
     print("Source: RPC2 magicBox.getProductDefinition")
-    if state_path and merge_mirror_firmware(
-        state_path, camera_config, name, version
-    ):
+    if state_path and merge_mirror_firmware(state_path, camera_config, version):
         print("Mirror: {}".format(state_path))
     return EXIT_OK
 
@@ -638,7 +630,6 @@ def firmware_version(
 def merge_mirror_firmware(
     state_path: Path,
     camera_config: Dict[str, Any],
-    name: str,
     version: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
     """Record the firmware version in an existing per-camera mirror."""
@@ -646,7 +637,7 @@ def merge_mirror_firmware(
     if mirror is None:
         return None
     camera = mirror.get("camera") or {}
-    camera["name"] = camera.get("name") or name
+    camera["name"] = camera_config.get("host")
     camera["host"] = camera.get("host") or camera_config.get("host")
     camera["port"] = int(camera_config.get("port", 80))
     camera["model"] = camera.get("model") or camera_config.get("model")
@@ -660,7 +651,6 @@ def run_batch(
     args: argparse.Namespace,
     camera_ip: str,
     camera_config: Dict[str, Any],
-    name: str,
     state_path: Optional[Path],
     backup_dir: Path,
     config_path: Path,
@@ -673,7 +663,7 @@ def run_batch(
     if error is not None:
         return error
 
-    meta = camera_meta(camera_config, name, state_path, client)
+    meta = camera_meta(camera_config, state_path, client)
     logger.info(
         "batch mode config=%s file=%s camera=%s model=%s",
         args.config,
@@ -694,7 +684,6 @@ def run_firmware(
     args: argparse.Namespace,
     camera_ip: str,
     camera_config: Dict[str, Any],
-    name: str,
     state_path: Optional[Path],
     logger: logging.Logger,
 ) -> int:
@@ -709,7 +698,7 @@ def run_firmware(
         camera_ip,
         camera_config.get("model") or "unknown",
     )
-    return firmware_version(client, camera_config, name, state_path)
+    return firmware_version(client, camera_config, state_path)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -733,18 +722,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.state_file:
         state_path = Path(args.state_file)
     else:
-        state_path = state.mirror_path(state_dir, args.name, camera_ip)
+        state_path = state.mirror_path(state_dir, camera_ip)
     backup_dir = Path(args.backup_dir) if args.backup_dir else state.DEFAULT_BACKUP_DIR
     config_path = (
         Path(args.config_file)
         if args.config_file
-        else configfile.document_path(state_dir, args.name, camera_ip)
+        else configfile.document_path(state_dir, camera_ip)
     )
 
     log_path = (
         Path(args.log_file)
         if args.log_file
-        else default_log_path(state_dir, args.name, camera_ip)
+        else default_log_path(state_dir, camera_ip)
     )
     logger = setup_logging(args.log_level, log_path)
     logger.info(
@@ -783,7 +772,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                 args,
                 camera_ip,
                 camera_config,
-                args.name or camera_ip,
                 state_path,
                 logger,
             )
@@ -791,7 +779,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             args,
             camera_ip,
             camera_config,
-            args.name or camera_ip,
             state_path,
             backup_dir,
             config_path,
@@ -802,7 +789,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         server = ConsoleServer(
             (args.bind, args.port),
             camera_config,
-            name=args.name,
             state_path=state_path,
             allow_hosts=args.allow_host,
             backup_dir=backup_dir,
@@ -815,7 +801,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_BIND
 
     urls = console_urls(args.bind, server.server_address[1])
-    print("Amcrest console for {} ({})".format(args.name or camera_ip, camera_ip))
+    print("Amcrest console for {}".format(camera_ip))
     print("Listening on {}:{} (login required).".format(args.bind, server.server_address[1]))
     print("Mirror: {}".format(state_path))
     print("Backups: {}".format(backup_dir))

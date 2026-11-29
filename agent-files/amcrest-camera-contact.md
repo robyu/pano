@@ -333,7 +333,7 @@ is editable.
 Read-only, one camera at a time, credentials from `$AMCREST_PASSWORD`:
 
 ```sh
-python3 console.py --ip <active IP> --name cam-XX --model <pano slug> \
+python3 console.py --ip <active IP> --model <pano slug> \
   --noui --firmware --timeout 20
 ```
 

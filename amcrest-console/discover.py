@@ -24,7 +24,7 @@ window Region values returns OK but does not persist and can reset the legacy
 mask.
 
 Examples:
-  python3 discover.py --ip 192.168.2.123 --name cam-03 \\
+  python3 discover.py --ip 192.168.2.123 \\
       --pano-config ../pano/pano-docker.json
 
   AMCREST_PASSWORD=... python3 discover.py --ip 192.168.2.123
@@ -121,7 +121,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         description="Read-only Amcrest/Dahua camera discovery (phase 0).",
     )
     parser.add_argument("--ip", required=True, help="camera IPv4/IPv6 address")
-    parser.add_argument("--name", help="camera label for output and pano lookup")
     parser.add_argument("--camera-port", type=int, default=80)
     parser.add_argument("--user", default="admin")
     parser.add_argument("--password-env", default="AMCREST_PASSWORD")
@@ -154,7 +153,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--no-snapshot", action="store_true")
     parser.add_argument(
         "--output-dir",
-        help="fixture directory (default: amcrest-console/fixtures/<name>-<ip>/<timestamp>)",
+        help="fixture directory (default: amcrest-console/fixtures/<ip>/<timestamp>)",
     )
     parser.add_argument(
         "--verify-mask-write",
@@ -173,7 +172,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("invalid --ip: {}".format(error))
 
     try:
-        name, user, password, model = credentials.resolve_credentials(args)
+        user, password, model = credentials.resolve_credentials(args)
         request_delay = args.request_delay
         if request_delay is None:
             request_delay = 1.0 if "ip2m" in model.lower() else 0.0
@@ -195,7 +194,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_dir = (
                 Path(__file__).resolve().parent
                 / "fixtures"
-                / "{}-{}".format(name, camera_ip)
+                / camera_ip
                 / timestamp
             )
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -203,7 +202,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         metadata: Dict[str, Any] = {
             "started": started,
             "camera": {
-                "name": name,
+                "name": camera_ip,
                 "ip": camera_ip,
                 "port": args.camera_port,
                 "model": model or None,
@@ -288,7 +287,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         metadata["snapshot"] = snapshot_info
         write_json(output_dir / "metadata.json", metadata)
 
-        print("Camera: {} ({}) at {}".format(name, camera_ip, started))
+        print("Camera: {} at {}".format(camera_ip, started))
         print(
             "Model: {}  Auth: {} (requested {})  Request delay: {}s".format(
                 model or "(unknown)", client.auth_scheme, args.auth, request_delay
