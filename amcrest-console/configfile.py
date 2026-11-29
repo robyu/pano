@@ -39,8 +39,8 @@ from camera import CameraClient, CameraError, redact_text, sanitize
 LOG = logging.getLogger("amcrest.configfile")
 
 NETWORK_SECTION = "Network"
-#: Sections the write path never touches: read-only, or interactive-only.
-SKIP_SECTIONS = ("General", NETWORK_SECTION)
+#: Sections the write path never touches: interactive-only.
+SKIP_SECTIONS = (NETWORK_SECTION,)
 
 
 class ConfigFileError(RuntimeError):
@@ -65,7 +65,7 @@ def section_payload(
     payload: Dict[str, Any] = {
         "name": name,
         "title": schemas.SECTION_TITLES.get(name, name),
-        "writable": name != "General",
+        "writable": schemas.section_info(name)["writable"],
         "dangerous": name in schemas.DANGEROUS_SECTIONS,
         "confirm_text": schemas.CONFIRM_PHRASES.get(name),
         "values": dict(values) if include_secrets else sanitize(values),

@@ -157,7 +157,9 @@ prefer `getSerialNo` for inventory.
 * **`LockLogin*` settings not in UI.** The web interface does not expose
   `LockLoginEnable`, `LockLoginTimes`, `LoginFailLockTime`, or
   `LoginFailLoginTime`. They exist in the `General` config and must be set via
-  `configManager.setConfig` (RPC2) or the CGI `setConfig` call.
+  `configManager.setConfig` (RPC2) or the CGI `setConfig` call. The console's
+  Configuration form now writes them through the same CGI `setConfig` path
+  (verified `LockLoginTimes` 5→6→5 on 192.168.2.121).
 * **Cookie requirement (resolved 2026-11-03).** `/RPC2` requires a
   `DhWebClientSessionID` cookie whose value is the login `session`, but the
   camera **never sends `Set-Cookie`**. Its web UI sets the cookie client-side in

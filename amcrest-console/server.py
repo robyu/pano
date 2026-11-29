@@ -14,6 +14,7 @@ block cross-origin writes. Camera credentials are kept in memory only.
 
 from __future__ import annotations
 
+import errno
 import hmac
 import ipaddress
 import json
@@ -52,6 +53,20 @@ COOKIE_NAME = "amcrest_session"
 MAX_BODY = 65536
 
 LOG = logging.getLogger("amcrest.server")
+
+
+def _is_client_disconnect(error: BaseException) -> bool:
+    """Return True when ``error`` means the peer closed the connection."""
+    if isinstance(
+        error,
+        (BrokenPipeError, ConnectionResetError, ConnectionAbortedError),
+    ):
+        return True
+    return isinstance(error, OSError) and error.errno in (
+        errno.EPIPE,
+        errno.ECONNRESET,
+        errno.ECONNABORTED,
+    )
 
 
 def _clean_address(value: str) -> str:
@@ -391,6 +406,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         LOG.info("http %s", redact_text(fmt % args))
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            LOG.debug("client disconnected during request")
+            self.close_connection = True
+
+    def finish(self) -> None:
+        try:
+            super().finish()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            LOG.debug("client disconnected during response flush")
+            self.close_connection = True
+
     def do_GET(self) -> None:
         self._dispatch("GET")
 
@@ -423,16 +452,32 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 self._route_post(route)
         except AuthError as error:
             LOG.warning("authentication error route=%s: %s", route, error)
-            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(error)})
+            self._send_dispatch_error(
+                HTTPStatus.UNAUTHORIZED, {"error": str(error)}
+            )
         except CameraError as error:
             LOG.warning("camera error route=%s: %s", route, error)
-            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
+            self._send_dispatch_error(
+                HTTPStatus.BAD_GATEWAY, {"error": str(error)}
+            )
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            LOG.debug("client disconnected route=%s", route)
+            self.close_connection = True
         except Exception as error:  # pragma: no cover - defensive
             LOG.exception("unexpected error route=%s", route)
-            self._send_json(
+            self._send_dispatch_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": "internal error: {}".format(type(error).__name__)},
             )
+
+    def _send_dispatch_error(
+        self, status: int, value: Dict[str, Any]
+    ) -> None:
+        try:
+            self._send_json(status, value)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            LOG.debug("client disconnected while sending an error response")
+            self.close_connection = True
 
     def _check_host(self) -> bool:
         host = self.headers.get("Host", "").lower()
@@ -628,8 +673,14 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            LOG.debug(
+                "snapshot client disconnected bytes=%d", len(body)
+            )
+            self.close_connection = True
 
     def _api_motion_get(self) -> None:
         client = self._require_session()
@@ -814,11 +865,6 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if name not in schemas.SECTIONS:
             self._send_json(
                 HTTPStatus.BAD_REQUEST, {"error": "unknown configuration section"}
-            )
-            return
-        if name == "General":
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "General is read-only"}
             )
             return
         changes = body.get("changes")

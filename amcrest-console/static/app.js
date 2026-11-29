@@ -665,8 +665,23 @@
       input.addEventListener("change", updateConfigDirty);
     }
     input.setAttribute("data-key", field.key);
-    input.disabled = configStale;
+    if (field.controlled_by) {
+      input.setAttribute("data-controller", field.controlled_by);
+      input.title = "Disabled while DHCP is enabled.";
+    }
+    input.disabled = configStale || Boolean(field.disabled);
     return input;
+  }
+
+  function applyFieldDependencies() {
+    configFields.forEach(function (field) {
+      if (!field.controlled_by) { return; }
+      var input = configInputs[field.key];
+      var controller = configInputs[field.controlled_by];
+      if (!input || !controller) { return; }
+      var dhcpOn = String(controller.value).toLowerCase() === "true";
+      input.disabled = configStale || dhcpOn;
+    });
   }
 
   function renderConfig(section, mirror) {
@@ -726,6 +741,7 @@
       note.textContent = "This section is read-only. Use the raw configuration below.";
       configForm.appendChild(note);
     }
+    applyFieldDependencies();
     updateConfigDirty();
   }
 
@@ -734,6 +750,7 @@
     configFields.forEach(function (field) {
       var input = configInputs[field.key];
       if (!input) { return; }
+      if (input.disabled) { return; }
       var value = input.value;
       if (field.secret) {
         if (value) { changes[field.key] = value; }
@@ -773,6 +790,11 @@
   viewConfig.addEventListener("click", function () { selectView("config"); });
   configReload.addEventListener("click", function () {
     if (configSection) { selectConfigSection(configSection.name); }
+  });
+
+  configForm.addEventListener("change", function () {
+    applyFieldDependencies();
+    updateConfigDirty();
   });
 
   configForm.addEventListener("submit", function (event) {

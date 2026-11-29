@@ -57,6 +57,14 @@ def diff_changes(
         if value == live[key]:
             continue
         normalized[key] = value
+    effective = dict(live)
+    effective.update(normalized)
+    for key in normalized:
+        if schemas.field_disabled(name, key, effective):
+            raise ConfigError(
+                "{} is disabled while DHCP is enabled; "
+                "set DhcpEnable=false in the same change".format(key)
+            )
     return normalized
 
 

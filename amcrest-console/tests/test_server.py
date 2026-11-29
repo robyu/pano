@@ -41,6 +41,10 @@ class MockCamera:
         self.sections = {
             "General": {
                 "General.LocalNo": "8",
+                "General.LockLoginEnable": "true",
+                "General.LockLoginTimes": "5",
+                "General.LoginFailLockTime": "1800",
+                "General.LoginFailLoginTime": "300",
                 "General.MachineName": "AMC00270_3X76D1",
             },
             "Network": {
@@ -947,12 +951,67 @@ class ConfigTests(ServerTestCase):
         )
         self.assertEqual(status, 400)
 
-    def test_config_apply_rejects_general_and_unknown(self):
-        status, _headers, _body = self.post_config(
-            {"name": "General", "changes": {"General.LocalNo": "9"},
-             "revision": "x", "confirm": True}
+    def test_config_apply_rejects_ip_change_while_dhcp_enabled(self):
+        self.mock.sections["Network"]["Network.eth0.DhcpEnable"] = "true"
+        _status, body = self.get_config("Network")
+        status, _headers, raw = self.post_config(
+            {
+                "name": "Network",
+                "changes": {"Network.eth0.IPAddress": "192.168.2.99"},
+                "revision": body["section"]["revision"],
+                "confirm": True,
+                "confirm_text": "APPLY NETWORK",
+            }
         )
         self.assertEqual(status, 400)
+        self.assertIn("DHCP", json.loads(raw)["error"])
+
+    def test_config_apply_general_requires_phrase_and_keeps_localno_readonly(self):
+        _status, body = self.get_config("General")
+        revision = body["section"]["revision"]
+        status, _headers, _body = self.post_config(
+            {
+                "name": "General",
+                "changes": {"General.LocalNo": "9"},
+                "revision": revision,
+                "confirm": True,
+                "confirm_text": "APPLY GENERAL",
+            }
+        )
+        self.assertEqual(status, 400)
+        status, _headers, _body = self.post_config(
+            {
+                "name": "General",
+                "changes": {"General.LockLoginTimes": "6"},
+                "revision": revision,
+                "confirm": True,
+            }
+        )
+        self.assertEqual(status, 400)
+        status, _headers, _body = self.post_config(
+            {
+                "name": "General",
+                "changes": {"General.LockLoginTimes": "6"},
+                "revision": revision,
+                "confirm": True,
+                "confirm_text": "WRONG",
+            }
+        )
+        self.assertEqual(status, 400)
+        status, _headers, raw = self.post_config(
+            {
+                "name": "General",
+                "changes": {"General.LockLoginTimes": "6"},
+                "revision": revision,
+                "confirm": True,
+                "confirm_text": "APPLY GENERAL",
+            }
+        )
+        result = json.loads(raw)
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            result["section"]["values"]["General.LockLoginTimes"], "6"
+        )
         status, _headers, _body = self.post_config(
             {"name": "System", "changes": {"System.X": "1"},
              "revision": "x", "confirm": True}
@@ -1268,6 +1327,52 @@ class ConfigTests(ServerTestCase):
         self.assertTrue(body["stale"])
         self.assertIn("NTP", body["sections"])
         self.assertTrue(body["errors"])
+
+
+class ClientDisconnectTests(unittest.TestCase):
+    def make_handler(self):
+        handler = server.ConsoleHandler.__new__(server.ConsoleHandler)
+        handler.close_connection = False
+        return handler
+
+    def test_is_client_disconnect(self):
+        self.assertTrue(server._is_client_disconnect(BrokenPipeError()))
+        self.assertTrue(server._is_client_disconnect(ConnectionResetError()))
+        self.assertTrue(server._is_client_disconnect(ConnectionAbortedError()))
+        self.assertTrue(
+            server._is_client_disconnect(OSError(32, "broken pipe"))
+        )
+        self.assertFalse(server._is_client_disconnect(ValueError("nope")))
+
+    def test_dispatch_swallows_client_reset(self):
+        handler = self.make_handler()
+        handler.path = "/api/snapshot"
+        handler.headers = {}
+        handler._check_host = lambda: True
+        handler._route_get = mock.Mock(
+            side_effect=ConnectionResetError(54, "reset by peer")
+        )
+        handler._dispatch("GET")
+        self.assertTrue(handler.close_connection)
+
+    def test_error_response_swallows_broken_pipe(self):
+        handler = self.make_handler()
+        handler._send_json = mock.Mock(side_effect=BrokenPipeError())
+        handler._send_dispatch_error(500, {"error": "x"})
+        self.assertTrue(handler.close_connection)
+
+    def test_snapshot_swallows_client_disconnect(self):
+        handler = self.make_handler()
+        handler._require_session = lambda: mock.Mock(
+            snapshot=lambda: ({"Content-Type": "image/jpeg"}, b"x" * 16)
+        )
+        handler.send_response = mock.Mock()
+        handler.send_header = mock.Mock()
+        handler.end_headers = mock.Mock()
+        handler.wfile = mock.Mock()
+        handler.wfile.write.side_effect = BrokenPipeError()
+        handler._api_snapshot()
+        self.assertTrue(handler.close_connection)
 
 
 if __name__ == "__main__":

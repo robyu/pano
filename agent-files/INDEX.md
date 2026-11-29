@@ -39,6 +39,9 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   next steps; plus 2026-11-06 live motion-model verification (legacy mask
   operative, only window0 populated, windows 1-3 empty/inert) and the cam-05
   12-row anomaly
+* agent-files/determine-ftp-timeout-units.md - probe plan to determine the
+  IP2M-842 `NAS[0].TimeOut` units and whether `0` means no timeout: fake FTP
+  server, test matrix, measurement, restore, interpretation
 * agent-files/amcrest-rpc2-api.md - reverse-engineered RPC2 JSON API: endpoints,
   login handshake (realm/random + doubled MD5), session/cookie, configManager
   getConfig/setConfig tables, CGI-vs-RPC2 behavior, open questions

@@ -27,6 +27,10 @@ def base_sections() -> dict:
     return {
         "General": {
             "General.LocalNo": "8",
+            "General.LockLoginEnable": "true",
+            "General.LockLoginTimes": "5",
+            "General.LoginFailLockTime": "1800",
+            "General.LoginFailLoginTime": "300",
             "General.MachineName": "AMC00270_3X76D1",
         },
         "Network": {
@@ -279,6 +283,17 @@ class LoadDocumentTests(unittest.TestCase):
 
 
 class NetworkGuardTests(unittest.TestCase):
+    def test_writable_values_drops_bond0(self):
+        values = {
+            "Network.bond0.IPAddress": "192.168.1.110",
+            "Network.bond0.DhcpEnable": "false",
+            "Network.eth2.IPAddress": "192.168.2.121",
+        }
+        self.assertEqual(
+            configfile.writable_values("Network", values),
+            {"Network.eth2.IPAddress": "192.168.2.121"},
+        )
+
     def setUp(self):
         self.live = dict(base_sections()["Network"])
 
@@ -335,11 +350,28 @@ class NetworkGuardTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
-    def test_skips_general_and_network(self):
+    def test_skips_network_only(self):
         client = FakeClient()
         plans, errors = configfile.plan_writes(client, document())
         self.assertEqual(errors, [])
-        self.assertEqual([plan["name"] for plan in plans], ["NAS", "NTP", "Encode", "AutoMaintain", "MotionDetect"])
+        self.assertEqual(
+            [plan["name"] for plan in plans],
+            ["General", "NAS", "NTP", "Encode", "AutoMaintain", "MotionDetect"],
+        )
+
+    def test_general_changes_are_planned_and_localno_dropped(self):
+        client = FakeClient()
+        sections = base_sections()
+        sections["General"]["General.LockLoginTimes"] = "6"
+        sections["General"]["General.LocalNo"] = "9"
+        doc = document(sections)
+        doc["sections"]["General"]["values"] = sections["General"]
+        plans, errors = configfile.plan_writes(client, doc)
+        self.assertEqual(errors, [])
+        general = [plan for plan in plans if plan["name"] == "General"][0]
+        self.assertEqual(
+            general["changes"], {"General.LockLoginTimes": "6"}
+        )
 
     def test_no_changes_when_file_matches_camera(self):
         client = FakeClient()
@@ -513,7 +545,8 @@ class ApplyDocumentTests(unittest.TestCase):
             [item["name"] for item in configfile.changed_results(report["results"])],
             ["NTP"],
         )
-        self.assertEqual(report["results"][1]["keys"], ["NTP.Address"])
+        ntp = [r for r in report["results"] if r["name"] == "NTP"][0]
+        self.assertEqual(ntp["keys"], ["NTP.Address"])
 
     def test_aborts_after_the_first_camera_error(self):
         client = FakeClient()

@@ -458,6 +458,166 @@ class BatchModeTests(LoggingTestCase):
         self.assertEqual(rc, 8)
 
 
+class SingleItemModeTests(LoggingTestCase):
+    """--noui --get/--set: one item, no server, no browser."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_dir = Path(self.tmp.name) / "state"
+        self.backup_dir = Path(self.tmp.name) / "backups"
+        self.client = test_configfile.FakeClient()
+
+    def base_argv(self, extra):
+        return [
+            "--ip",
+            "192.168.2.10",
+            "--state-dir",
+            str(self.state_dir),
+            "--backup-dir",
+            str(self.backup_dir),
+        ] + extra
+
+    def run_console(self, extra):
+        with mock.patch("console.check_reachable", return_value=None), mock.patch(
+            "console.CameraClient", return_value=self.client
+        ), mock.patch(
+            "credentials.resolve_credentials",
+            return_value=("admin", "pw", ""),
+        ), mock.patch(
+            "console.ConsoleServer"
+        ) as server_constructor:
+            rc = console.main(self.base_argv(extra))
+        return rc, server_constructor
+
+    def test_get_prints_the_value_and_binds_nothing(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            rc, server_constructor = self.run_console(
+                ["--noui", "--get", "NAS[0].Address"]
+            )
+        self.assertEqual(rc, 0)
+        server_constructor.assert_not_called()
+        self.assertEqual(buffer.getvalue(), "192.168.2.8\n")
+
+    def test_get_returns_secrets_in_cleartext(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            rc, _server = self.run_console(
+                ["--noui", "--get", "NAS[0].Password"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(buffer.getvalue(), "ftppass\n")
+
+    def test_get_unknown_key_exits_nine(self):
+        for key in ("Bogus.Key", "NAS[0].NotOnThisFirmware"):
+            rc, _server = self.run_console(["--noui", "--get", key])
+            self.assertEqual(rc, 9)
+
+    def test_get_requires_noui(self):
+        with self.assertRaises(SystemExit) as caught:
+            console.main(self.base_argv(["--get", "NAS[0].Address"]))
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_set_requires_key_value_syntax(self):
+        for value in ("NAS[0].Address", "=192.168.2.9", "NAS[0]. Address=1"):
+            with self.assertRaises(SystemExit) as caught:
+                console.main(self.base_argv(["--noui", "--set", value]))
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_set_applies_one_key_and_backs_up(self):
+        rc, server_constructor = self.run_console(
+            ["--noui", "--set", "NAS[0].Address=192.168.2.9"]
+        )
+        self.assertEqual(rc, 0)
+        server_constructor.assert_not_called()
+        self.assertEqual(
+            self.client.writes,
+            [("NAS", {"NAS[0].Address": "192.168.2.9"})],
+        )
+        self.assertEqual(
+            self.client.sections["NAS"]["NAS[0].Address"], "192.168.2.9"
+        )
+        backups = list(self.backup_dir.glob("192.168.2.10-*.json"))
+        self.assertEqual(len(backups), 1)
+        mirror = json.loads(
+            (self.state_dir / "192.168.2.10.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            mirror["configuration"]["NAS"]["values"]["NAS[0].Address"],
+            "192.168.2.9",
+        )
+
+    def test_set_is_a_noop_when_the_value_matches(self):
+        rc, _server = self.run_console(
+            ["--noui", "--set", "NAS[0].Address=192.168.2.8"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.client.writes, [])
+        self.assertFalse(
+            self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
+        )
+
+    def test_set_accepts_values_containing_equals(self):
+        rc, _server = self.run_console(
+            ["--noui", "--set", "NTP.Address=time=example"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.client.writes, [("NTP", {"NTP.Address": "time=example"})]
+        )
+
+    def test_set_rejects_unknown_and_read_only_keys(self):
+        for value in ("Bogus.Key=1", "General.LocalNo=9"):
+            rc, _server = self.run_console(["--noui", "--set", value])
+            self.assertEqual(rc, 9)
+        self.assertEqual(self.client.writes, [])
+
+    def test_set_refuses_network_without_override(self):
+        rc, _server = self.run_console(
+            ["--noui", "--set", "Network.eth0.IPAddress=192.168.2.99"]
+        )
+        self.assertEqual(rc, 7)
+        self.assertEqual(self.client.writes, [])
+
+    def test_set_allows_network_with_override(self):
+        rc, _server = self.run_console(
+            [
+                "--noui",
+                "--allow-network",
+                "--set",
+                "Network.eth0.IPAddress=192.168.2.99",
+            ]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.client.writes,
+            [("Network", {"Network.eth0.IPAddress": "192.168.2.99"})],
+        )
+        self.assertTrue(list(self.backup_dir.glob("*.json")))
+
+    def test_set_dry_run_writes_nothing(self):
+        rc, _server = self.run_console(
+            ["--noui", "--set", "NAS[0].Address=192.168.2.9", "--dry-run"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.client.writes, [])
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_set_reports_camera_rejection(self):
+        self.client.reject_writes.add("NAS")
+        rc, _server = self.run_console(
+            ["--noui", "--set", "NAS[0].Address=192.168.2.9"]
+        )
+        self.assertEqual(rc, 8)
+
+    def test_set_does_not_log_the_value(self):
+        secret = "new-secret-value"
+        self.run_console(["--noui", "--set", "NAS[0].Password=" + secret])
+        log_path = self.state_dir / "log-192.168.2.10.log"
+        self.assertNotIn(secret, log_path.read_text(encoding="utf-8"))
+
+
 class ConsoleUrlTests(LoggingTestCase):
     def test_specific_bind(self):
         self.assertEqual(

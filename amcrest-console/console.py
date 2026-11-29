@@ -13,6 +13,11 @@ to a JSON file for offline editing; ``write`` pushes that file back -- except fo
 the ``Network`` section, which must match the camera exactly or the run aborts
 before any write, because network changes have to be made interactively.
 
+``--noui --get KEY`` and ``--noui --set KEY=VALUE`` read or change a single
+configuration item, for example ``NAS[0].Address``. Network items are refused
+unless ``--allow-network`` is given, and ``--set --dry-run`` previews a change
+without writing.
+
 ``--noui --firmware`` is the scriptable firmware query. It never calls the
 ``getSoftwareVersion`` CGI, which crashes/restarts the IP2M-842 web server; it
 reads ``magicBox.getProductDefinition`` and ``magicBox.getSerialNo`` over RPC2
@@ -30,8 +35,10 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import cgi_config
 import configfile
 import credentials
+import schemas
 import state
 from camera import AuthError, CameraClient, CameraError
 from server import ConsoleServer, local_ip_addresses
@@ -43,6 +50,7 @@ EXIT_CREDENTIALS = 5
 EXIT_CONFIG_FILE = 6
 EXIT_NETWORK_DIFF = 7
 EXIT_WRITE = 8
+EXIT_KEY = 9
 
 DEFAULT_BIND = "0.0.0.0"
 DEFAULT_PORT = 8765
@@ -73,6 +81,16 @@ examples:
   4. firmware version, safe on every model:
         AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
           --model amcrest-ip2m-842 --noui --firmware
+
+  5. read or change a single configuration item (quote the argument):
+        AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
+          --noui --get 'NAS[0].Address'
+
+        AMCREST_PASSWORD=... python3 console.py --ip 192.168.2.121 \\
+          --noui --set 'NAS[0].Address=192.168.2.9'
+
+      Network items are refused unless --allow-network is given; use
+      --dry-run with --set to preview without writing.
 
 credentials for --noui: --pano-config, then $AMCREST_PASSWORD (see
 --password-env), then an interactive prompt when stdin is a terminal.
@@ -170,6 +188,30 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--get",
+        metavar="KEY",
+        help=(
+            "with --noui: print one configuration item's value "
+            "(for example 'NAS[0].Address')"
+        ),
+    )
+    parser.add_argument(
+        "--set",
+        metavar="KEY=VALUE",
+        help=(
+            "with --noui: change one configuration item "
+            "(for example 'NAS[0].Address=192.168.2.9')"
+        ),
+    )
+    parser.add_argument(
+        "--allow-network",
+        action="store_true",
+        help=(
+            "with --noui --set: permit changing Network.* items "
+            "(can make the camera unreachable)"
+        ),
+    )
+    parser.add_argument(
         "--config-file",
         help=(
             "configuration file for --config (default: "
@@ -205,16 +247,44 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
 
+def split_set_argument(value: str) -> Optional[Tuple[str, str]]:
+    """Split ``KEY=VALUE`` on the first ``=``; return None when malformed."""
+    key, separator, new_value = value.partition("=")
+    key = key.strip()
+    if not separator or not key or any(char.isspace() for char in key):
+        return None
+    return key, new_value
+
+
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Enforce the --noui contract; parser.error exits with status 2."""
-    if args.noui and args.config is None and not args.firmware:
-        parser.error("--noui requires --config {read,write} or --firmware")
+    single = args.get is not None or args.set is not None
+    if args.noui and args.config is None and not args.firmware and not single:
+        parser.error(
+            "--noui requires --config {read,write}, --get, --set, or --firmware"
+        )
     if args.config and not args.noui:
         parser.error("--config requires --noui")
     if args.firmware and not args.noui:
         parser.error("--firmware requires --noui")
+    if args.get is not None and not args.noui:
+        parser.error("--get requires --noui")
+    if args.set is not None and not args.noui:
+        parser.error("--set requires --noui")
+    if args.get is not None and args.set is not None:
+        parser.error("--get and --set cannot be combined")
     if args.firmware and args.config:
         parser.error("--firmware cannot be combined with --config")
+    if single and args.config:
+        parser.error("--get/--set cannot be combined with --config")
+    if single and args.firmware:
+        parser.error("--get/--set cannot be combined with --firmware")
+    if args.allow_network and args.set is None:
+        parser.error("--allow-network requires --set")
+    if args.get is not None and not args.get.strip():
+        parser.error("--get requires a non-empty KEY")
+    if args.set is not None and split_set_argument(args.set) is None:
+        parser.error("--set must be KEY=VALUE")
     if not args.noui:
         return
     if args.firmware:
@@ -232,8 +302,10 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error("--allow-host has no effect with --noui")
     if args.no_browser:
         parser.error("--no-browser has no effect with --noui")
-    if args.dry_run and args.config != "write":
-        parser.error("--dry-run requires --config write")
+    if args.config_file and args.config is None:
+        parser.error("--config-file requires --config")
+    if args.dry_run and args.config != "write" and args.set is None:
+        parser.error("--dry-run requires --config write or --set")
     if args.include_secrets and args.config != "read":
         parser.error("--include-secrets requires --config read")
 
@@ -468,6 +540,21 @@ def batch_config_write(
     for item in plan_errors:
         print("Error: {}: {}".format(item["section"], item["error"]), file=sys.stderr)
 
+    general_keys = sorted(
+        key
+        for plan in plans
+        if plan["name"] == "General"
+        for key in plan["changes"]
+    )
+    if general_keys:
+        print(
+            "Warning: this file changes General (login lockout/device name): "
+            "{}; a backup is written before applying.".format(
+                ", ".join(general_keys)
+            ),
+            file=sys.stderr,
+        )
+
     if dry_run:
         pending = [plan for plan in plans if plan["changes"]]
         if not pending:
@@ -647,6 +734,230 @@ def merge_mirror_firmware(
     return mirror
 
 
+def get_config_item(client: CameraClient, key: str) -> int:
+    """Print one configuration item; secrets are returned in cleartext."""
+    try:
+        section_name = schemas.section_for_key(key)
+    except schemas.SchemaError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_KEY
+    try:
+        section = client.get_section(section_name)
+    except CameraError as error:
+        print(
+            "cannot read the {} section: {}".format(section_name, error),
+            file=sys.stderr,
+        )
+        return EXIT_UNREACHABLE
+    if key not in section["values"]:
+        print(
+            "{}: no such configuration item on the camera".format(key),
+            file=sys.stderr,
+        )
+        return EXIT_KEY
+    print(section["values"][key])
+    return EXIT_OK
+
+
+def set_config_item(
+    client: CameraClient,
+    meta: Dict[str, Any],
+    key: str,
+    value: str,
+    state_path: Optional[Path],
+    backup_dir: Path,
+    dry_run: bool,
+    allow_network: bool,
+) -> int:
+    """Change one configuration item and verify it, with a pre-write backup."""
+    try:
+        section_name = schemas.section_for_key(key)
+    except schemas.SchemaError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_KEY
+    if section_name == configfile.NETWORK_SECTION and not allow_network:
+        print(
+            "Network changes must be made interactively: run the console "
+            "without --noui, or pass --allow-network to override.",
+            file=sys.stderr,
+        )
+        return EXIT_NETWORK_DIFF
+    try:
+        section = client.get_section(section_name)
+    except CameraError as error:
+        print(
+            "cannot read the {} section: {}".format(section_name, error),
+            file=sys.stderr,
+        )
+        return EXIT_UNREACHABLE
+    if section["duplicates"]:
+        print(
+            "camera returned duplicate config keys for {}; refusing write".format(
+                section_name
+            ),
+            file=sys.stderr,
+        )
+        return EXIT_WRITE
+    try:
+        changes = cgi_config.diff_changes(
+            section_name, section["values"], {key: value}
+        )
+    except cgi_config.ConfigError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_KEY
+
+    if not changes:
+        print("{}: unchanged".format(key))
+        if state_path:
+            configuration = mirror_configuration(state_path)
+            configuration[configfile.configuration_key(section_name)] = (
+                configfile.section_payload(
+                    section_name,
+                    section["values"],
+                    duplicates=section["duplicates"],
+                )
+            )
+            save_mirror(state_path, meta, configuration)
+            print("Mirror: {}".format(state_path))
+        return EXIT_OK
+
+    current = section["values"].get(key)
+    wanted = changes[key]
+    print("Camera: {}".format(meta.get("host")))
+    print("{}: {!r} -> {!r}".format(key, current, wanted))
+    if dry_run:
+        print("Dry run: no write was sent to the camera.")
+        return EXIT_OK
+
+    backup_path: Optional[Path] = None
+    if section_name in schemas.DANGEROUS_SECTIONS:
+        try:
+            backup_path, _backup = configfile.write_backup(
+                client,
+                meta,
+                backup_dir,
+                str(meta.get("host") or ""),
+            )
+        except CameraError as error:
+            print(
+                "cannot create a pre-write backup: {}".format(error),
+                file=sys.stderr,
+            )
+            return EXIT_WRITE
+        print("Backup: {}".format(backup_path))
+
+    try:
+        result = configfile.write_and_verify(
+            client,
+            section_name,
+            changes,
+            section["values"],
+            backup_path=backup_path,
+        )
+    except CameraError as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_WRITE
+
+    if result["disconnected"]:
+        print(
+            "warning: the camera disconnected after the write; it may have "
+            "a new address",
+            file=sys.stderr,
+        )
+
+    if state_path:
+        configuration = mirror_configuration(state_path)
+        configuration[configfile.configuration_key(section_name)] = (
+            configfile.section_payload(
+                section_name,
+                result.get("values") or {},
+                duplicates=result.get("duplicates"),
+                stale=not result["verified"],
+            )
+        )
+        save_mirror(
+            state_path,
+            meta,
+            configuration,
+            verified=result["verified"],
+            stale=not result["verified"],
+        )
+        print("Mirror: {}".format(state_path))
+
+    if result["disconnected"]:
+        return EXIT_UNREACHABLE
+    if result["mismatches"]:
+        print(
+            "{}: verification failed:\n{}".format(
+                section_name, configfile.format_mismatches(result["mismatches"])
+            ),
+            file=sys.stderr,
+        )
+        return EXIT_WRITE
+    if not result["verified"]:
+        print(
+            "{}: write was not verified".format(key), file=sys.stderr
+        )
+        return EXIT_WRITE
+    print("{}: applied".format(key))
+    return EXIT_OK
+
+
+def run_get(
+    args: argparse.Namespace,
+    camera_ip: str,
+    camera_config: Dict[str, Any],
+    logger: logging.Logger,
+) -> int:
+    client, error = build_client(args, camera_config)
+    if error is not None:
+        return error
+    error = login_client(client, camera_config)
+    if error is not None:
+        return error
+    logger.info("single get camera=%s key=%s", camera_ip, args.get)
+    return get_config_item(client, args.get)
+
+
+def run_set(
+    args: argparse.Namespace,
+    camera_ip: str,
+    camera_config: Dict[str, Any],
+    state_path: Optional[Path],
+    backup_dir: Path,
+    logger: logging.Logger,
+) -> int:
+    client, error = build_client(args, camera_config)
+    if error is not None:
+        return error
+    error = login_client(client, camera_config)
+    if error is not None:
+        return error
+    parsed = split_set_argument(args.set)
+    if parsed is None:
+        print("--set must be KEY=VALUE", file=sys.stderr)
+        return EXIT_KEY
+    key, value = parsed
+    meta = camera_meta(camera_config, state_path, client)
+    logger.info(
+        "single set camera=%s key=%s dry_run=%s network=%s",
+        camera_ip,
+        key,
+        args.dry_run,
+        args.allow_network,
+    )
+    return set_config_item(
+        client,
+        meta,
+        key,
+        value,
+        state_path,
+        backup_dir,
+        args.dry_run,
+        args.allow_network,
+    )
+
+
 def run_batch(
     args: argparse.Namespace,
     camera_ip: str,
@@ -773,6 +1084,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 camera_ip,
                 camera_config,
                 state_path,
+                logger,
+            )
+        if args.get is not None:
+            return run_get(args, camera_ip, camera_config, logger)
+        if args.set is not None:
+            return run_set(
+                args,
+                camera_ip,
+                camera_config,
+                state_path,
+                backup_dir,
                 logger,
             )
         return run_batch(

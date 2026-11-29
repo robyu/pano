@@ -102,9 +102,15 @@ gitignored. Mirrors created by older builds under a label (for example
 
 The **Configuration** view lists the allowlisted sections (`General`,
 `Network`, `NAS`, `NTP`, `Encode`, `AutoMaintain`, `MotionDetect`) and shows
-sanitized raw JSON for each. `General` is read-only. The other sections have
-schema-driven forms; only fields declared in `schemas.py` are writable. Unknown
+sanitized raw JSON for each. Every section has a schema-driven form; only fields
+declared in `schemas.py` are writable. In `General`, `LocalNo` remains
+read-only; the machine name and login-lockout fields can be edited. Unknown
 firmware keys remain visible in the raw viewer but cannot be changed.
+`Network.bond0.*` (the inert bonding pseudo-interface) is read-only and appears
+only in the raw JSON. On the Network form, `IPAddress`, `SubnetMask`, and
+`DefaultGateway` stay populated but are disabled while that interface's
+`DhcpEnable` is `true`; the server also rejects such writes unless the same
+request disables DHCP.
 
 Apply re-reads the live section, checks the section revision, sends only changed
 keys, then re-reads and verifies every key. A stale revision returns 409; a
@@ -113,8 +119,9 @@ update the mirror. `MotionDetect` in the Configuration view edits only `Enable`
 and `Level`; the 18x22 mask is still edited in the Legacy mask tab, and window
 models remain read-only.
 
-`Network` and `NAS` are marked dangerous and require the typed confirmation
-phrase shown in the UI. Before either write, the console reads all allowlisted
+`General`, `Network`, and `NAS` are marked dangerous and require the typed
+confirmation phrase shown in the UI (`APPLY GENERAL`, `APPLY NETWORK`,
+`APPLY NAS`). Before any of those writes, the console reads all allowlisted
 sections and writes a complete sanitized backup under `amcrest-console/backups/`
 (mode 0600, gitignored). Network address changes can disconnect the camera; the
 console reports the write as unverified and marks the mirror stale. Restart it
@@ -300,8 +307,10 @@ from another host, allow TCP 8765 in the server firewall.
   it expires; each failed attempt can extend it.
 - The camera config `General` section has `LockLoginEnable`, `LockLoginTimes`,
   `LoginFailLockTime`, and `LoginFailLoginTime` if you need to adjust this.
-  Note: `LockLogin*` settings are not available via the camera's web UI; set
-  them through the config API (`configManager.setConfig`) instead.
+  Edit them in the Configuration view (the write requires the `APPLY GENERAL`
+  confirmation phrase), or through the config API (`configManager.setConfig`).
+  Disabling the lockout or lowering the threshold weakens protection; the
+  console writes a full backup before applying.
 
 ## Tests
 

@@ -436,14 +436,15 @@ No arbitrary URL proxying; the camera host is fixed by `--camera-ip`.
   `set_section_changes`, `set_section_via_rpc`, `write_motion_settings`;
   `GET /api/config`, `POST /api/config`, `GET /api/backup`; Configuration tab
   with section navigation, forms, dirty tracking, raw sanitized JSON, typed
-  confirmation for Network/NAS, and backup download.
-* Read-only raw viewer for each allowlisted section; `General` is read-only.
-* Schema-driven forms for Network, NAS (FTP), Encode, NTP, AutoMaintain,
-  MotionDetect (Enable/Level only; mask remains in the Legacy mask tab).
+  confirmation for General/Network/NAS, and backup download.
+* Schema-driven forms for General (LocalNo read-only; `APPLY GENERAL`), Network,
+  NAS (FTP), Encode, NTP, AutoMaintain, MotionDetect (Enable/Level only; mask
+  remains in the Legacy mask tab).
 * Apply sends only touched keys, re-reads and verifies every key; 409 on stale
   revision, 502 on mismatch without updating the mirror.
-* Network/NAS writes require a typed phrase and a complete sanitized pre-write
-  backup in `backups/`. Network address changes that disconnect the camera are
+* General/Network/NAS writes require a typed phrase and a complete sanitized
+  pre-write backup in `backups/`. Network address changes that disconnect the
+  camera are
   reported as `verified: false`, `disconnected: true`, with the mirror stale.
 * Tests: 172 passing (phase 3 adds schemas/cgi_config/config server/backup
   tests). No automated test contacts a real camera.

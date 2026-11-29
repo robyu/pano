@@ -35,12 +35,19 @@ SECTION_TITLES = {
     "MotionDetect": "Motion detect",
 }
 
-DANGEROUS_SECTIONS = {"Network", "NAS"}
+DANGEROUS_SECTIONS = {"General", "Network", "NAS"}
 CONFIRM_PHRASES = {
+    "General": "APPLY GENERAL",
     "Network": "APPLY NETWORK",
     "NAS": "APPLY NAS",
 }
 SECTION_WARNINGS = {
+    "General": (
+        "These fields control the failed-login lockout and the device name. "
+        "Disabling the lockout weakens brute-force protection; lowering the "
+        "attempt count or lockout window can lock the console out. LocalNo "
+        "remains read-only. A backup is written before the write."
+    ),
     "Network": (
         "Changing the interface, DHCP, IP address, subnet, or gateway can make "
         "the camera unreachable. A backup is written before the write. If the "
@@ -69,6 +76,10 @@ DANGEROUS_NETWORK_FIELDS = {
     "SubnetMask",
     "DefaultGateway",
 }
+DHCP_DEPENDENT_FIELDS = ("IPAddress", "SubnetMask", "DefaultGateway")
+DHCP_DEPENDENT_RE = re.compile(
+    r"^Network\.([A-Za-z0-9_]+)\.(IPAddress|SubnetMask|DefaultGateway)$"
+)
 AUTO_MAINTAIN_GROUPS = {
     "Open": "Auto open",
     "Reboot": "Auto reboot",
@@ -121,7 +132,38 @@ def _readonly(label: str, group: str = "") -> Dict[str, Any]:
     return _spec("text", label, writable=False, group=group)
 
 
+def dhcp_controller(name: str, key: str) -> Optional[str]:
+    """Return the DHCP key controlling ``key`` (IP/mask/gateway), or None."""
+    if name != "Network":
+        return None
+    match = DHCP_DEPENDENT_RE.match(key)
+    if not match:
+        return None
+    return "Network.{}.DhcpEnable".format(match.group(1))
+
+
+def _truthy(value: Any) -> bool:
+    return str(value if value is not None else "").strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "on",
+    )
+
+
+def field_disabled(
+    name: str, key: str, values: Dict[str, str]
+) -> bool:
+    """True when ``key`` is controlled by DHCP and DHCP is enabled."""
+    controller = dhcp_controller(name, key)
+    if not controller:
+        return False
+    return _truthy((values or {}).get(controller))
+
+
 def _network_spec(key: str) -> Dict[str, Any]:
+    if key.startswith("Network.bond0."):
+        return _readonly("Bonding interface (inert)", "bond0")
     if key == "Network.DefaultInterface":
         return _spec(
             "text",
@@ -354,6 +396,87 @@ def _encode_spec(key: str) -> Dict[str, Any]:
     return _spec("text", field.split(".", 1)[1], group=group)
 
 
+def _general_spec(key: str) -> Dict[str, Any]:
+    if key == "General.LocalNo":
+        return _readonly(
+            "Local device number (fixed)",
+            "Device",
+        )
+    if key == "General.MachineName":
+        return _spec(
+            "text",
+            "Machine name",
+            group="Device",
+            help_text=(
+                "Device name reported by the camera. Pano identifies cameras "
+                "by IP, so this is cosmetic."
+            ),
+            max_length=64,
+        )
+    if key == "General.LockLoginEnable":
+        return _spec(
+            "boolean",
+            "Failed-login lockout",
+            group="Login lockout",
+            dangerous=True,
+            help_text=(
+                "Disabling removes brute-force protection for the camera."
+            ),
+        )
+    if key == "General.LockLoginTimes":
+        return _spec(
+            "number",
+            "Attempts before lockout",
+            minimum=1,
+            maximum=10,
+            group="Login lockout",
+            dangerous=True,
+            help_text=(
+                "Failed logins allowed before the camera locks out. The "
+                "IP3M-943B web UI clamps this to 3-10."
+            ),
+        )
+    if key == "General.LoginFailLockTime":
+        return _spec(
+            "number",
+            "Lockout duration (seconds)",
+            minimum=0,
+            maximum=86400,
+            group="Login lockout",
+            dangerous=True,
+            help_text=(
+                "How long the camera stays locked out once tripped. "
+                "0 may disable the lockout."
+            ),
+        )
+    if key == "General.LoginFailLoginTime":
+        return _spec(
+            "number",
+            "Failure counting window (seconds)",
+            minimum=0,
+            maximum=86400,
+            group="Login lockout",
+            dangerous=True,
+            help_text=(
+                "Window in which failed logins are counted toward the "
+                "lockout threshold."
+            ),
+        )
+    if key == "General.MaxOnlineTime":
+        return _spec(
+            "number",
+            "Maximum session length (seconds)",
+            minimum=0,
+            maximum=86400,
+            group="Login lockout",
+            dangerous=True,
+            help_text=(
+                "Maximum web session length. Only newer firmware reports it."
+            ),
+        )
+    return _readonly("Read-only general field", "General")
+
+
 def _motion_spec(key: str) -> Dict[str, Any]:
     if key == "MotionDetect[0].Enable":
         return _spec("boolean", "Enable", group="Motion")
@@ -369,7 +492,7 @@ def field_spec(name: str, key: str) -> Optional[Dict[str, Any]]:
     if name not in SECTIONS:
         raise SchemaError("unknown configuration section: {}".format(name))
     if name == "General":
-        return _readonly("Read-only general field", "General")
+        return _general_spec(key)
     if name == "Network":
         return _network_spec(key)
     if name == "NAS":
@@ -402,6 +525,7 @@ def fields_for(name: str, values: Dict[str, str]) -> List[Dict[str, Any]]:
             continue
         value = values.get(key)
         secret = bool(spec["secret"])
+        controller = dhcp_controller(name, key)
         item = {
             "key": key,
             "label": spec["label"],
@@ -415,6 +539,9 @@ def fields_for(name: str, values: Dict[str, str]) -> List[Dict[str, Any]]:
             "secret": secret,
             "has_value": bool(value),
             "value": None if secret else value,
+            "controlled_by": controller,
+            "disabled": bool(controller)
+            and field_disabled(name, key, values),
         }
         fields.append(item)
     return fields
@@ -429,13 +556,29 @@ def redacted_keys(name: str, values: Dict[str, str]) -> List[str]:
     return keys
 
 
+def section_for_key(key: str) -> str:
+    """Return the allowlisted section that owns a flat configuration key."""
+    if not isinstance(key, str) or not key:
+        raise SchemaError("configuration key must be a non-empty string")
+    matches = [
+        name
+        for name in SECTIONS
+        if key == name
+        or key.startswith(name + ".")
+        or key.startswith(name + "[")
+    ]
+    if not matches:
+        raise SchemaError("unknown configuration section for key: {}".format(key))
+    return max(matches, key=len)
+
+
 def section_info(name: str) -> Dict[str, Any]:
     if name not in SECTIONS:
         raise SchemaError("unknown configuration section: {}".format(name))
     return {
         "name": name,
         "title": SECTION_TITLES.get(name, name),
-        "writable": name != "General",
+        "writable": True,
         "dangerous": name in DANGEROUS_SECTIONS,
         "confirm_text": CONFIRM_PHRASES.get(name),
         "warning": SECTION_WARNINGS.get(name),

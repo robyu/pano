@@ -64,6 +64,58 @@ class DiffTests(unittest.TestCase):
                 "MotionDetect", LIVE, {"MotionDetect[0].Region[0]": "0"}
             )
 
+    def test_bond0_field_is_rejected(self):
+        live = {"Network.bond0.IPAddress": "192.168.1.110"}
+        with self.assertRaises(cgi_config.ConfigError):
+            cgi_config.diff_changes(
+                "Network",
+                live,
+                {"Network.bond0.IPAddress": "192.168.1.111"},
+            )
+
+    def test_dhcp_dependent_field_rejected_while_dhcp_enabled(self):
+        live = {
+            "Network.eth2.DhcpEnable": "true",
+            "Network.eth2.IPAddress": "192.168.2.121",
+        }
+        with self.assertRaises(cgi_config.ConfigError):
+            cgi_config.diff_changes(
+                "Network", live, {"Network.eth2.IPAddress": "192.168.2.122"}
+            )
+
+    def test_dhcp_dependent_field_allowed_when_dhcp_is_disabled(self):
+        live = {
+            "Network.eth2.DhcpEnable": "false",
+            "Network.eth2.IPAddress": "192.168.2.121",
+        }
+        changes = cgi_config.diff_changes(
+            "Network", live, {"Network.eth2.IPAddress": "192.168.2.122"}
+        )
+        self.assertEqual(
+            changes, {"Network.eth2.IPAddress": "192.168.2.122"}
+        )
+
+    def test_dhcp_dependent_field_allowed_with_same_request_disable(self):
+        live = {
+            "Network.eth2.DhcpEnable": "true",
+            "Network.eth2.IPAddress": "192.168.2.121",
+        }
+        changes = cgi_config.diff_changes(
+            "Network",
+            live,
+            {
+                "Network.eth2.DhcpEnable": "false",
+                "Network.eth2.IPAddress": "192.168.2.122",
+            },
+        )
+        self.assertEqual(
+            changes,
+            {
+                "Network.eth2.DhcpEnable": "false",
+                "Network.eth2.IPAddress": "192.168.2.122",
+            },
+        )
+
     def test_unknown_field_is_rejected(self):
         with self.assertRaises(cgi_config.ConfigError):
             cgi_config.diff_changes("NTP", LIVE, {"NTP.Unknown": "1"})

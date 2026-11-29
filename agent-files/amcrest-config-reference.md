@@ -58,7 +58,8 @@ surfaces items the web UI has no control for:
   control for `LockLogin*` (so the console is the only way to read it there —
   as `amcrest-console/README.md` says), but the IP3M-943B **does** expose
   `LockLoginEnable` and `LockLoginTimes` as `gen_LockEnable` / `gen_LockTimes`
-  on Setup ▸ System ▸ General **[v]**. The console shows all of it read-only.
+  on Setup ▸ System ▸ General **[v]**. The console exposes the same fields as a
+  form (`LocalNo` stays read-only; General requires `APPLY GENERAL`).
 * `Network.bond0.*` — a bonding interface the web UI's TCP/IP page never shows.
 * `NAS[1]`, `NAS[2]`, `NAS[3]` — the unused NFS / iSCSI / SMB storage slots. The
   web UI's FTP page only ever touches slot 0.
@@ -71,9 +72,9 @@ surfaces items the web UI has no control for:
 * `AutoMaintain.AutoOpen*`, `AutoShut*`, `AutoStartUp*` — schedules the web UI
   does not render (it shows Auto Reboot and Auto Delete Old Files).
 
-Two console-specific caveats: `General` is read-only by design, and
-`MotionDetect` in the Configuration tab edits only `Enable` and `Level` — the
-18x22 mask lives in the **Legacy mask** tab.
+Two console-specific caveats: `General` is writable except `LocalNo` and needs
+the `APPLY GENERAL` phrase, and `MotionDetect` in the Configuration tab edits
+only `Enable` and `Level` — the 18x22 mask lives in the **Legacy mask** tab.
 
 ## Built-in web UI map
 
@@ -119,20 +120,22 @@ read from the English `tl()` keys in the page JS instead (e.g. `w_Auto Reboot`,
 
 ---
 
-## 1. General — read-only
+## 1. General — writable (LocalNo read-only)
 
-Console: no form, raw viewer only. `schemas.py` marks the whole section
-read-only. Nothing here maps to a built-in web UI page **[v]**.
+Console: schema-driven form. `General.LocalNo` is read-only; the other fields
+are writable and the section requires the `APPLY GENERAL` confirmation phrase
+(a backup is written first). The built-in 842 web UI has no page for these
+items; the 943B exposes a subset.
 
 | Item | Console | 842 | 943 | Built-in web UI | Meaning |
 |---|---|---|---|---|---|
-| `General.MachineName` | ro text | ✔ `cam-06` | ✔ `AMC01861_172R3Q` | 842: none · 943B: `gen_devName` (System ▸ General) **[v]** | Device name / machine identifier. The 842 units carry the pano camera name; the 943B units carry a factory machine string. |
+| `General.MachineName` | text | ✔ `cam-06` | ✔ `AMC01861_172R3Q` | 842: none · 943B: `gen_devName` (System ▸ General) **[v]** | Device name / machine identifier. The 842 units carry the pano camera name; the 943B units carry a factory machine string. |
 | `General.LocalNo` | ro text | ✔ `8` | ✔ `8` | 842: none · 943B: `gen_devNo` **[v]** | Local device number used by the Dahua/Amcrest local protocol. Fixed. |
-| `General.LockLoginEnable` | ro bool | ✔ `true` | ✔ `true` | 842: **none** · 943B: `gen_LockEnable` checkbox **[v]** | Master switch for the failed-login lockout. Only the 943B's UI exposes it — on the 842 the console is the only way to read it. |
-| `General.LockLoginTimes` | ro number | ✔ `5` | ✔ `30` | 842: **none** · 943B: `gen_LockTimes` **[v]** | Failed-login attempts before lockout. The 943B widget clamps input to 3-10 even though its firmware reports 30. The 842 is far stricter (5). |
-| `General.LoginFailLockTime` | ro number | ✔ `1800` | ✔ `300` | none on either model **[v]** | Lockout duration in seconds once tripped. **842 = 30 min**, 943B = 5 min — this is why a 842 lockout is so disruptive. |
-| `General.LoginFailLoginTime` | ro number | ✔ `300` | NA | none **[v]** | Window (seconds) in which failures are counted. Only the 842 reports it. |
-| `General.MaxOnlineTime` | ro number | NA | ✔ `3600` | none **[v]** | Max web session length in seconds. Only the 943B reports it. |
+| `General.LockLoginEnable` | bool | ✔ `true` | ✔ `true` | 842: **none** · 943B: `gen_LockEnable` checkbox **[v]** | Master switch for the failed-login lockout. Only the 943B's UI exposes it — on the 842 the console is the only way to edit it. |
+| `General.LockLoginTimes` | number | ✔ `5` | ✔ `30` | 842: **none** · 943B: `gen_LockTimes` **[v]** | Failed-login attempts before lockout. The 943B widget clamps input to 3-10 even though its firmware reports 30. The 842 is far stricter (5). |
+| `General.LoginFailLockTime` | number | ✔ `1800` | ✔ `300` | none on either model **[v]** | Lockout duration in seconds once tripped. **842 = 30 min**, 943B = 5 min — this is why a 842 lockout is so disruptive. |
+| `General.LoginFailLoginTime` | number | ✔ `300` | NA | none **[v]** | Window (seconds) in which failures are counted. Only the 842 reports it. |
+| `General.MaxOnlineTime` | number | NA | ✔ `3600` | none **[v]** | Max web session length in seconds. Only the 943B reports it. |
 
 **Operational note:** the console's own failed logins count toward this
 lockout (`server.py` delays per source address to limit churn). If a 842 starts
@@ -148,7 +151,10 @@ typed fields (IP/MTU/boolean). Marked **dangerous**: requires the typed
 TCP/IP Settings **[v]**.
 
 Interfaces: `eth0` = wired, `eth2` = wireless on both models. The console is
-usually pointed at `eth2` (the address the cameras get by DHCP).
+usually pointed at `eth2` (the address the cameras get by DHCP). While an
+interface's `DhcpEnable` is `true`, its `IPAddress`, `SubnetMask`, and
+`DefaultGateway` inputs stay populated but disabled; `diff_changes` rejects
+those writes unless the same request sets `DhcpEnable=false`.
 
 | Item | Console | 842 | 943 | Built-in web UI | Meaning |
 |---|---|---|---|---|---|
@@ -167,7 +173,7 @@ usually pointed at `eth2` (the address the cameras get by DHCP).
 | `Network.<if>.Enable` | bool | ✔ (cam-04/06 only) | NA | none **[v]** | Administrative up/down for the interface. Same availability caveat. |
 | `Network.<if>.NetMode` | text | ✔ empty (cam-04/06) | NA | none **[v]** | Wired/wireless mode string. Empty on every unit — effectively unused. |
 | `Network.<if>.Type` | ro text | ✔ empty (cam-04/06) | NA | none **[v]** | Interface type string. Empty. |
-| `Network.bond0.*` | see below | ✔ | **NA** | none **[v]** | Link-bonding pseudo-interface. Present on every 842 unit; the 943B has no `bond0` at all. |
+| `Network.bond0.*` | see below | ✔ | **NA** | none **[v]** | Link-bonding pseudo-interface. Present on every 842 unit; the 943B has no `bond0` at all. The console now marks the whole subtree read-only (raw JSON only). |
 | `Network.bond0.Bonding` | ro bool | ✔ `false` | NA | none **[v]** | Whether bonding is active. Disabled everywhere — inert. |
 | `Network.bond0.IPAddress` | IP | ✔ `192.168.1.110` | NA | none **[v]** | Bond address. Off-subnet and inert. |
 | `Network.bond0.{DefaultGateway,DhcpEnable,DnsAutoGet,Enable,EnableDhcpReservedIP,MTU,NetMode,PhysicalAddress,SubnetMask,Type}` | mixed | ✔ cam-04/06 only | NA | none **[v]** | Rest of the bonding table; only two 842 units expose it. Inert. |

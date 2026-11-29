@@ -8,6 +8,30 @@ import camera
 import schemas
 
 
+class SectionForKeyTests(unittest.TestCase):
+    def test_each_allowlisted_section(self):
+        cases = {
+            "General.MachineName": "General",
+            "Network.eth0.IPAddress": "Network",
+            "NAS[0].Address": "NAS",
+            "NTP.Address": "NTP",
+            "Encode[0].MainFormat[0].Video.FPS": "Encode",
+            "AutoMaintain.AutoRebootEnable": "AutoMaintain",
+            "MotionDetect[0].Enable": "MotionDetect",
+        }
+        for key, expected in cases.items():
+            self.assertEqual(schemas.section_for_key(key), expected)
+
+    def test_unknown_prefix_is_rejected(self):
+        for key in ("Bogus.Key", "NetworkX.Foo", "NASx", ""):
+            with self.assertRaises(schemas.SchemaError):
+                schemas.section_for_key(key)
+
+    def test_non_string_is_rejected(self):
+        with self.assertRaises(schemas.SchemaError):
+            schemas.section_for_key(None)
+
+
 class SectionTests(unittest.TestCase):
     def test_sections_match_camera_allowlist(self):
         self.assertEqual(tuple(schemas.SECTIONS), tuple(camera.SECTIONS))
@@ -16,14 +40,45 @@ class SectionTests(unittest.TestCase):
         with self.assertRaises(schemas.SchemaError):
             schemas.section_info("FTP")
 
-    def test_general_is_read_only(self):
+    def test_general_is_writable_with_localno_readonly(self):
         info = schemas.section_info("General")
-        self.assertFalse(info["writable"])
-        self.assertEqual(schemas.fields_for("General", {"General.LocalNo": "8"}), [])
+        self.assertTrue(info["writable"])
+        self.assertTrue(info["dangerous"])
+        self.assertEqual(info["confirm_text"], "APPLY GENERAL")
+        self.assertEqual(
+            schemas.fields_for("General", {"General.LocalNo": "8"}), []
+        )
+        fields = {
+            field["key"]: field
+            for field in schemas.fields_for(
+                "General",
+                {
+                    "General.LocalNo": "8",
+                    "General.MachineName": "cam-01",
+                    "General.LockLoginEnable": "true",
+                    "General.LockLoginTimes": "5",
+                },
+            )
+        }
+        self.assertNotIn("General.LocalNo", fields)
+        self.assertEqual(fields["General.MachineName"]["type"], "text")
+        self.assertEqual(fields["General.LockLoginEnable"]["type"], "boolean")
+        self.assertEqual(fields["General.LockLoginTimes"]["type"], "number")
+        self.assertEqual(fields["General.LockLoginTimes"]["min"], 1)
+        self.assertEqual(fields["General.LockLoginTimes"]["max"], 10)
+        self.assertTrue(fields["General.LockLoginTimes"]["dangerous"])
+
+    def test_unknown_general_field_is_read_only(self):
+        spec = schemas.field_spec("General", "General.NotOnThisFirmware")
+        self.assertFalse(spec["writable"])
 
     def test_dangerous_sections_need_confirmation(self):
+        self.assertTrue(schemas.section_info("General")["dangerous"])
         self.assertTrue(schemas.section_info("Network")["dangerous"])
         self.assertTrue(schemas.section_info("NAS")["dangerous"])
+        self.assertEqual(
+            schemas.section_info("General")["confirm_text"], "APPLY GENERAL"
+        )
         self.assertEqual(
             schemas.section_info("Network")["confirm_text"], "APPLY NETWORK"
         )
@@ -40,6 +95,79 @@ class FieldMetadataTests(unittest.TestCase):
         self.assertFalse(mac["writable"])
         dns = schemas.field_spec("Network", "Network.eth0.DnsServers[1]")
         self.assertEqual(dns["label"], "DNS server 2")
+
+    def test_bond0_fields_are_read_only(self):
+        for key in (
+            "Network.bond0.Bonding",
+            "Network.bond0.IPAddress",
+            "Network.bond0.SubnetMask",
+            "Network.bond0.DefaultGateway",
+            "Network.bond0.DhcpEnable",
+            "Network.bond0.MTU",
+            "Network.bond0.DnsServers[0]",
+        ):
+            spec = schemas.field_spec("Network", key)
+            self.assertFalse(spec["writable"], key)
+        fields = schemas.fields_for(
+            "Network",
+            {
+                "Network.bond0.IPAddress": "192.168.1.110",
+                "Network.bond0.Bonding": "false",
+                "Network.eth2.IPAddress": "192.168.2.121",
+            },
+        )
+        self.assertEqual(
+            [field["key"] for field in fields], ["Network.eth2.IPAddress"]
+        )
+
+    def test_dhcp_dependent_fields_follow_dhcp_state(self):
+        values = {
+            "Network.eth2.DhcpEnable": "true",
+            "Network.eth2.IPAddress": "192.168.2.121",
+            "Network.eth2.SubnetMask": "255.255.255.0",
+            "Network.eth2.DefaultGateway": "192.168.2.1",
+        }
+        fields = {
+            field["key"]: field
+            for field in schemas.fields_for("Network", values)
+        }
+        for key in (
+            "Network.eth2.IPAddress",
+            "Network.eth2.SubnetMask",
+            "Network.eth2.DefaultGateway",
+        ):
+            self.assertTrue(fields[key]["disabled"], key)
+            self.assertEqual(
+                fields[key]["controlled_by"], "Network.eth2.DhcpEnable"
+            )
+        values["Network.eth2.DhcpEnable"] = "false"
+        fields = {
+            field["key"]: field
+            for field in schemas.fields_for("Network", values)
+        }
+        for key in (
+            "Network.eth2.IPAddress",
+            "Network.eth2.SubnetMask",
+            "Network.eth2.DefaultGateway",
+        ):
+            self.assertFalse(fields[key]["disabled"], key)
+
+    def test_dhcp_controller_only_matches_network_address_fields(self):
+        self.assertEqual(
+            schemas.dhcp_controller(
+                "Network", "Network.eth0.IPAddress"
+            ),
+            "Network.eth0.DhcpEnable",
+        )
+        self.assertIsNone(
+            schemas.dhcp_controller("Network", "Network.eth0.DhcpEnable")
+        )
+        self.assertIsNone(
+            schemas.dhcp_controller("NTP", "Network.eth0.IPAddress")
+        )
+        self.assertFalse(
+            schemas.field_disabled("Network", "Network.eth0.IPAddress", {})
+        )
 
     def test_nas_password_is_secret(self):
         spec = schemas.field_spec("NAS", "NAS[0].Password")
