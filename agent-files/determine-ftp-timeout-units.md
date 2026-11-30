@@ -21,9 +21,8 @@ This is an operational probe. It does not change source code.
   real FTP host, so pano misses that camera's clips. Run in a low-traffic
   window and keep the test short.
 - The camera stays reachable because `Network` is never modified.
-- Password handling: read without `--include-secrets`; the password is stored
-  as `<redacted>` and `--config write` skips it, so the camera keeps its
-  current password.
+- Password handling: `--set` writes only the key it names, so the stored FTP
+  password is never re-sent or reset.
 
 ## Preflight
 
@@ -43,17 +42,21 @@ Use a probe host/port the camera can reach. Best choice is the real FTP host
 untouched. Fallback: the Mac's LAN IP plus a free port; check the macOS
 firewall allows the Python listener.
 
-Read and save the baseline:
+Read the three values to record the baseline:
 
 ```bash
-python3 console.py --ip 192.168.2.121 \
-  --pano-config ../pano/pano-docker.json \
-  --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
-  --config read --config-file "$TESTDIR/baseline.json"
+for KEY in 'NAS[0].Address' 'NAS[0].Port' 'NAS[0].TimeOut'; do
+  python3 console.py --ip 192.168.2.121 \
+    --pano-config ../pano/pano-docker.json --state-dir "$TESTDIR" --noui \
+    --get "$KEY"
+done
 ```
 
-Confirm the baseline has `NAS[0].Address=192.168.2.8`,
-`NAS[0].Port=21`, `NAS[0].TimeOut=0`. Do not proceed if it does not.
+Expect `192.168.2.8`, `21`, `0`, but record whatever it prints as the baseline
+and do not assume those values. No baseline file is needed: each `--set` creates
+its own pre-write backup under `$TESTDIR/backups` because NAS is a dangerous
+section. If you still want a full-config safety copy, add one `--config read`
+with `--config-file "$TESTDIR/baseline.json"`.
 
 ## Probe server
 
@@ -109,45 +112,66 @@ Optional fourth point: `300`, if the first two are ambiguous.
 
 ## Per-value procedure
 
-1. Build a variant file that changes only the three NAS keys:
+Only three keys change, so use `--set` per key instead of building and writing a
+whole config file. Each `--set` reads the live NAS section, changes one key,
+writes, and verifies it; every other NAS key (including the password) is left
+untouched. Because `--set` can only touch the key it names, the "confirm nothing
+else changed" check the old file method needed is automatic.
+
+Set Address and Port before TimeOut so the camera never measures a timeout while
+the probe target is half-configured, and trigger motion only after all three are
+applied.
+
+1. Preview each change without writing:
 
    ```bash
-   python3 - "$TESTDIR/baseline.json" "$TESTDIR/timeout-$V.json" \
-     "$V" "$PROBE_HOST" "$PROBE_PORT" <<'PY'
-   import json, sys
-   base, out, timeout, host, port = sys.argv[1:6]
-   with open(base, encoding="utf-8") as handle:
-       doc = json.load(handle)
-   values = doc["sections"]["NAS"]["values"]
-   values["NAS[0].Address"] = host
-   values["NAS[0].Port"] = port
-   values["NAS[0].TimeOut"] = timeout
-   with open(out, "w", encoding="utf-8") as handle:
-       json.dump(doc, handle, indent=2)
-   PY
+   for KV in \
+     "NAS[0].Address=$PROBE_HOST" \
+     "NAS[0].Port=$PROBE_PORT" \
+     "NAS[0].TimeOut=$V"; do
+     python3 console.py --ip 192.168.2.121 \
+       --pano-config ../pano/pano-docker.json \
+       --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
+       --set "$KV" --dry-run
+   done
    ```
 
-2. Dry-run and confirm only `NAS[0].Address`, `NAS[0].Port`, and
-   `NAS[0].TimeOut` are planned. Stop if any other key appears:
+   Each line must report only `key: old -> new` (or `key: unchanged`) for the
+   one key you named, and print its current value. Use this to confirm the
+   baseline before the first run; a value that already matches prints
+   `unchanged`.
+
+2. Apply the changes in the same order:
 
    ```bash
-   python3 console.py --ip 192.168.2.121 \
-     --pano-config ../pano/pano-docker.json \
-     --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
-     --config write --config-file "$TESTDIR/timeout-$V.json" --dry-run
+   for KV in \
+     "NAS[0].Address=$PROBE_HOST" \
+     "NAS[0].Port=$PROBE_PORT" \
+     "NAS[0].TimeOut=$V"; do
+     python3 console.py --ip 192.168.2.121 \
+       --pano-config ../pano/pano-docker.json \
+       --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
+       --set "$KV"
+   done
    ```
 
-3. Apply the variant:
+   Exit 0 (or `unchanged`) means the camera re-read and verified the value.
+   Exit 8 with a `TimeOut` mismatch is a finding: the firmware may clamp or
+   ignore it.
+
+3. Confirm the three values landed:
 
    ```bash
-   python3 console.py --ip 192.168.2.121 \
-     --pano-config ../pano/pano-docker.json \
-     --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
-     --config write --config-file "$TESTDIR/timeout-$V.json"
+   for KEY in 'NAS[0].Address' 'NAS[0].Port' 'NAS[0].TimeOut'; do
+     python3 console.py --ip 192.168.2.121 \
+       --pano-config ../pano/pano-docker.json --state-dir "$TESTDIR" --noui \
+       --get "$KEY"
+   done
    ```
 
-   Exit 0 means the camera re-read and verified the values. Exit 8 with a
-   `TimeOut` mismatch is a finding: the firmware may clamp or ignore it.
+   Bounds note: `--set` enforces the schema, so `TimeOut` is capped at 3600
+   (`schemas.py:263`). Every matrix value fits. Probing a value above 3600 (for
+   example the 943B's 10000) would need a schema change.
 
 4. Start the probe if it is not already running.
 
@@ -165,28 +189,34 @@ Optional fourth point: `300`, if the first two are ambiguous.
 
 1. Stop the probe so no sessions linger.
 
-2. Write the baseline back:
+2. Set the three keys back to the baseline values captured in preflight, in any
+   order. Substitute the recorded values; the ones below are only the expected
+   defaults:
 
    ```bash
-   python3 console.py --ip 192.168.2.121 \
-     --pano-config ../pano/pano-docker.json \
-     --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
-     --config write --config-file "$TESTDIR/baseline.json"
+   for KV in \
+     "NAS[0].Address=192.168.2.8" \
+     "NAS[0].Port=21" \
+     "NAS[0].TimeOut=0"; do
+     python3 console.py --ip 192.168.2.121 \
+       --pano-config ../pano/pano-docker.json \
+       --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
+       --set "$KV"
+   done
    ```
 
-3. Verify no drift. The dry-run should report no changes:
+3. Re-read the three keys and compare against the baseline. Any divergence is
+   drift the firmware introduced:
 
    ```bash
-   python3 console.py --ip 192.168.2.121 \
-     --pano-config ../pano/pano-docker.json \
-     --state-dir "$TESTDIR" --backup-dir "$TESTDIR/backups" --noui \
-     --config write --config-file "$TESTDIR/baseline.json" --dry-run
+   for KEY in 'NAS[0].Address' 'NAS[0].Port' 'NAS[0].TimeOut'; do
+     python3 console.py --ip 192.168.2.121 \
+       --pano-config ../pano/pano-docker.json --state-dir "$TESTDIR" --noui \
+       --get "$KEY"
+   done
    ```
 
-4. Re-read and compare `NAS[0].Address`, `NAS[0].Port`, and
-   `NAS[0].TimeOut` against the baseline.
-
-5. Trigger motion again and confirm a new file lands in the real FTP
+4. Trigger motion again and confirm a new file lands in the real FTP
    directory `cam-01` on `192.168.2.8`, or that pano logs a new upload. If
    uploads do not resume, power-cycle the camera.
 

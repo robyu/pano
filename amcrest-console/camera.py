@@ -19,12 +19,14 @@ server, so ``identity()`` skips it for IP2M-842.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import http.client
 import http.cookiejar
 import json
 import logging
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -36,6 +38,10 @@ import cgi_config
 
 ROWS = 18
 COLS = 22
+NAS_RPC_TIMEOUT = 5.0
+NAS_WRITE_RETRY_DELAY = 2.0
+NAS_RECOVERY_TIMEOUT = 8.0
+NAS_WRITE_DEADLINE = 20.0
 SECTIONS = [
     "General",
     "Network",
@@ -438,15 +444,19 @@ class CameraClient:
             return response.status, dict(response.headers), response.read()
 
     def _basic_get(
-        self, url: str, allow_401: bool = False
+        self,
+        url: str,
+        allow_401: bool = False,
+        timeout: Optional[float] = None,
     ) -> Tuple[int, Dict[str, str], bytes]:
         token = base64.b64encode(
             "{}:{}".format(self.user, self.password).encode("utf-8")
         ).decode("ascii")
         headers = {"Authorization": "Basic " + token}
         headers.update(self._headers)
+        request_timeout = self.timeout if timeout is None else timeout
         try:
-            return self._open(self._opener, url, headers, self.timeout)
+            return self._open(self._opener, url, headers, request_timeout)
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 if allow_401:
@@ -465,10 +475,16 @@ class CameraClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
             raise self._reach_error(error)
 
-    def _digest_get(self, url: str) -> Tuple[int, Dict[str, str], bytes]:
+    def _digest_get(
+        self, url: str, timeout: Optional[float] = None
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        request_timeout = self.timeout if timeout is None else timeout
         try:
             return self._open(
-                self._digest_opener_for(), url, dict(self._headers), self.timeout
+                self._digest_opener_for(),
+                url,
+                dict(self._headers),
+                request_timeout,
             )
         except urllib.error.HTTPError as error:
             if error.code == 401:
@@ -487,7 +503,12 @@ class CameraClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
             raise self._reach_error(error)
 
-    def get(self, path: str, params: Optional[Dict[str, str]] = None) -> Tuple[int, Dict[str, str], bytes]:
+    def get(
+        self,
+        path: str,
+        params: Optional[Dict[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> Tuple[int, Dict[str, str], bytes]:
         url = self.base + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -499,7 +520,7 @@ class CameraClient:
                 "CGI request GET %s params=%s", safe_url, loggable(params or {})
             )
             try:
-                result = self._get(url)
+                result = self._get(url, timeout)
             except CameraError as error:
                 self.log.warning(
                     "CGI request failed %s after %.3fs: %s",
@@ -526,13 +547,17 @@ class CameraClient:
             finally:
                 self._last_request = time.monotonic()
 
-    def _get(self, url: str) -> Tuple[int, Dict[str, str], bytes]:
+    def _get(
+        self, url: str, timeout: Optional[float] = None
+    ) -> Tuple[int, Dict[str, str], bytes]:
         if self._auth_scheme == "basic":
-            return self._basic_get(url)
+            return self._basic_get(url, timeout=timeout)
         if self._auth_scheme == "digest":
-            return self._digest_get(url)
+            return self._digest_get(url, timeout=timeout)
 
-        status, headers, body = self._basic_get(url, allow_401=True)
+        status, headers, body = self._basic_get(
+            url, allow_401=True, timeout=timeout
+        )
         if status != 401:
             if self._auth_scheme != "basic":
                 self.log.info("camera auth scheme selected: basic")
@@ -547,7 +572,7 @@ class CameraClient:
             if self._auth_scheme != "digest":
                 self.log.info("camera auth scheme selected: digest")
             self._auth_scheme = "digest"
-            return self._digest_get(url)
+            return self._digest_get(url, timeout=timeout)
         if scheme == "basic":
             raise AuthError(
                 "basic authentication failed (401) for {}".format(
@@ -603,6 +628,14 @@ class CameraClient:
     def set_section_changes(self, name: str, changes: Dict[str, str]) -> str:
         if not changes:
             return "OK (no changes)"
+        if name == "NAS" and self.nas_writes_via_rpc():
+            # The IP2M-842 rejects the flat CGI NAS setConfig with ``Error`` and
+            # the rejected write can drop the web server. Its own UI writes the
+            # complete NAS table over RPC2, so skip CGI and use that path.
+            self.log.info(
+                "CGI section write skipped name=NAS; using RPC2 full-table write"
+            )
+            return self.set_nas_changes(changes)
         params = cgi_config.params_for_cgi(changes)
         self.log.info(
             "CGI section write name=%s keys=%d changed=%s",
@@ -623,8 +656,16 @@ class CameraClient:
         )
         return self.set_section_via_rpc(name, changes)
 
-    def set_section_via_rpc(self, name: str, changes: Dict[str, str]) -> str:
-        table = self.rpc_get_config(name)
+    def set_section_via_rpc(
+        self,
+        name: str,
+        changes: Dict[str, str],
+        timeout: Optional[float] = None,
+    ) -> str:
+        if timeout is None:
+            table = self.rpc_get_config(name)
+        else:
+            table = self.rpc_get_config(name, timeout=timeout)
         if not isinstance(table, (dict, list)):
             raise CameraError(
                 "camera returned no {} table for RPC2 write".format(name)
@@ -634,13 +675,123 @@ class CameraClient:
                 cgi_config.set_table_value(table, name, key, value)
             except cgi_config.ConfigError as error:
                 raise CameraError(str(error))
-        self.rpc_set_config(name, table)
+        if timeout is None:
+            self.rpc_set_config(name, table)
+        else:
+            self.rpc_set_config(name, table, timeout=timeout)
         self.log.info(
             "RPC2 section write completed name=%s keys=%d",
             name,
             len(changes),
         )
         return "OK (RPC2)"
+
+    def nas_writes_via_rpc(self) -> bool:
+        """Return True when NAS writes must bypass CGI (IP2M-842).
+
+        This firmware rejects the flat CGI NAS ``setConfig`` with ``Error`` and
+        can restart its web server after the rejected write. Its own storage UI
+        writes the complete NAS table over RPC2, so use that path directly.
+        Unknown models keep the existing CGI-first behavior.
+        """
+        model = (self.model or self._device_type or "").lower()
+        return "ip2m-842" in model
+
+    def set_nas_changes(self, changes: Dict[str, str]) -> str:
+        """Write NAS fields with an RPC2 full-table read-modify-write.
+
+        The complete live NAS table is read first so every other destination
+        and field, including the FTP password, is preserved. NAS writes can
+        block while the camera's FTP/storage service is busy, so each RPC2 call
+        uses a short timeout. After a timeout the cached session is dropped,
+        the camera is polled until its web server answers again, and the table
+        is re-read: if the first write already landed, no second write is sent
+        (a duplicate reconfiguration can destabilize the camera).
+        """
+        deadline = time.monotonic() + NAS_WRITE_DEADLINE
+        last_error: Optional[CameraError] = None
+        for attempt in range(2):
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if self._nas_changes_applied(changes):
+                    self.log.info(
+                        "RPC2 NAS write already applied before retry; "
+                        "skipping a second write"
+                    )
+                    return "OK (RPC2)"
+            try:
+                result = self.set_section_via_rpc(
+                    "NAS", changes, timeout=NAS_RPC_TIMEOUT
+                )
+            except CameraError as error:
+                last_error = error
+                if attempt:
+                    break
+                self.log.warning(
+                    "RPC2 NAS write failed; recovering and retrying once: %s",
+                    redact_text(str(error)),
+                )
+                self._rpc_session = None
+                pause = min(
+                    NAS_WRITE_RETRY_DELAY,
+                    max(0.0, deadline - time.monotonic()),
+                )
+                if pause > 0:
+                    time.sleep(pause)
+                self._wait_for_camera(
+                    min(
+                        NAS_RECOVERY_TIMEOUT,
+                        max(0.0, deadline - time.monotonic()),
+                    )
+                )
+                continue
+            if attempt:
+                self.log.info("RPC2 NAS write succeeded on retry")
+            return result
+        raise CameraError(
+            "NAS write failed over RPC2: {}".format(last_error)
+        )
+
+    def _nas_changes_applied(self, changes: Dict[str, str]) -> bool:
+        """Return True when the live NAS table already holds ``changes``."""
+        try:
+            table = self.rpc_get_config("NAS", timeout=NAS_RPC_TIMEOUT)
+        except CameraError as error:
+            self.log.info(
+                "RPC2 NAS re-read failed while checking retry: %s",
+                redact_text(str(error)),
+            )
+            return False
+        if not isinstance(table, (dict, list)):
+            return False
+        desired = copy.deepcopy(table)
+        try:
+            for key, value in changes.items():
+                cgi_config.set_table_value(desired, "NAS", key, value)
+        except cgi_config.ConfigError as error:
+            raise CameraError(str(error))
+        return desired == table
+
+    def _camera_port_open(self, timeout: float = 2.0) -> bool:
+        try:
+            with socket.create_connection((self.host, self.port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    def _wait_for_camera(
+        self, timeout: float, interval: float = 1.0
+    ) -> bool:
+        """Poll the camera port until it accepts connections or ``timeout``."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._camera_port_open():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(interval)
 
     def write_motion_settings(self, changes: Dict[str, str]) -> str:
         values, _duplicates, _text = self.get_config("MotionDetect")
@@ -692,10 +843,14 @@ class CameraClient:
             )
         return motion
 
-    def snapshot(self, channel: int = 0) -> Tuple[Dict[str, str], bytes]:
+    def snapshot(
+        self, channel: int = 0, timeout: Optional[float] = None
+    ) -> Tuple[Dict[str, str], bytes]:
         self.log.info("CGI snapshot request channel=%d", channel)
         _status, headers, body = self.get(
-            "/cgi-bin/snapshot.cgi", {"channel": str(channel)}
+            "/cgi-bin/snapshot.cgi",
+            {"channel": str(channel)},
+            timeout=timeout,
         )
         self.log.info(
             "CGI snapshot channel=%d bytes=%d content_type=%s",
@@ -732,7 +887,12 @@ class CameraClient:
         )
         return response
 
-    def _rpc_post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _rpc_post(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
         data = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
@@ -743,9 +903,10 @@ class CameraClient:
         if session is not None and not path.startswith("/RPC2_Login"):
             headers["Cookie"] = "DhWebClientSessionID={}".format(session)
         url = self.base + path
+        request_timeout = self.timeout if timeout is None else timeout
         try:
             _status, _headers, body = self._open(
-                self._opener, url, headers, self.timeout, data=data
+                self._opener, url, headers, request_timeout, data=data
             )
         except urllib.error.HTTPError as error:
             body = error.read()
@@ -770,7 +931,12 @@ class CameraClient:
             )
         return value
 
-    def _rpc_request(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _rpc_request(
+        self,
+        path: str,
+        payload: Dict[str, Any],
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
         method = payload.get("method")
         with self._lock:
             self._throttle()
@@ -782,7 +948,7 @@ class CameraClient:
                 loggable(payload),
             )
             try:
-                result = self._rpc_post(path, payload)
+                result = self._rpc_post(path, payload, timeout=timeout)
             except CameraError as error:
                 self.log.warning(
                     "RPC2 request failed %s method=%s after %.3fs: %s",
@@ -911,7 +1077,10 @@ class CameraClient:
             return self._rpc_session
 
     def rpc_call(
-        self, method: str, params: Optional[Any] = None
+        self,
+        method: str,
+        params: Optional[Any] = None,
+        timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         session = self.rpc_login()
         with self._rpc_lock:
@@ -925,6 +1094,7 @@ class CameraClient:
                 "session": session,
                 "id": request_id,
             },
+            timeout=timeout,
         )
         if not result.get("result"):
             error = (
@@ -943,10 +1113,12 @@ class CameraClient:
             )
         return result
 
-    def rpc_get_config(self, name: str) -> Any:
+    def rpc_get_config(
+        self, name: str, timeout: Optional[float] = None
+    ) -> Any:
         self.log.info("RPC2 getConfig name=%s", name)
         result = self.rpc_call(
-            "configManager.getConfig", {"name": name}
+            "configManager.getConfig", {"name": name}, timeout=timeout
         )
         table = (result.get("params") or {}).get("table")
         self.log.info(
@@ -1019,7 +1191,9 @@ class CameraClient:
             "definitions": definitions,
         }
 
-    def rpc_set_config(self, name: str, table: Any) -> None:
+    def rpc_set_config(
+        self, name: str, table: Any, timeout: Optional[float] = None
+    ) -> None:
         self.log.info(
             "RPC2 setConfig name=%s table_type=%s",
             name,
@@ -1028,6 +1202,7 @@ class CameraClient:
         self.rpc_call(
             "configManager.setConfig",
             {"name": name, "table": table, "options": ""},
+            timeout=timeout,
         )
         self.log.info("RPC2 setConfig %s accepted", name)
 

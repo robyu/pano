@@ -164,6 +164,57 @@ class MainLogDestinationTests(LoggingTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(constructor.call_args[1]["backup_dir"], backup_dir)
 
+    def test_nas_suspend_is_on_by_default_and_can_be_disabled(self):
+        fake_server = mock.MagicMock()
+        fake_server.server_address = ("127.0.0.1", 8765)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "console.check_reachable", return_value=None
+        ), mock.patch(
+            "console.ConsoleServer", return_value=fake_server
+        ) as constructor:
+            rc = console.main(
+                [
+                    "--ip",
+                    "192.168.2.121",
+                    "--state-dir",
+                    tmp,
+                    "--no-browser",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(constructor.call_args[1]["suspend_nas"])
+            self.assertEqual(constructor.call_count, 1)
+            rc = console.main(
+                [
+                    "--ip",
+                    "192.168.2.121",
+                    "--state-dir",
+                    tmp,
+                    "--no-browser",
+                    "--no-nas-suspend",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertFalse(constructor.call_args[1]["suspend_nas"])
+
+    def test_noui_rejects_no_nas_suspend(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "console.check_reachable", return_value=None
+        ):
+            with self.assertRaises(SystemExit) as caught:
+                console.main(
+                    [
+                        "--ip",
+                        "192.168.2.121",
+                        "--state-dir",
+                        tmp,
+                        "--noui",
+                        "--firmware",
+                        "--no-nas-suspend",
+                    ]
+                )
+        self.assertEqual(caught.exception.code, 2)
+
 
 class ModelOptionTests(LoggingTestCase):
     def run_with_model(self, model_args):

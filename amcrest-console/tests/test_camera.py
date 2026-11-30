@@ -407,7 +407,7 @@ class ProductVersionClientTests(unittest.TestCase):
         envelopes = self.envelope(values)["params"]
         seen = []
 
-        def fake_post(path, payload):
+        def fake_post(path, payload, timeout=None):
             seen.append(payload["method"])
             if payload.get("method") == "system.multicall":
                 raise camera.CameraError("Method not allowed")
@@ -568,6 +568,217 @@ class SectionConfigTests(unittest.TestCase):
         self.assertEqual(table[0]["Region"], list(range(18)))
         self.assertEqual(table[0]["MotionDetectWindow"][0]["Sensitive"], 60)
         rpc_set.assert_called_once_with("MotionDetect", table)
+
+
+class NasWriteTests(unittest.TestCase):
+    def nas_client(self, model="amcrest-ip2m-842"):
+        return camera.CameraClient(
+            "127.0.0.1",
+            80,
+            "admin",
+            "testpass",
+            timeout=2,
+            auth="basic",
+            model=model,
+        )
+
+    def nas_table(self):
+        return [
+            {
+                "Address": "192.168.2.8",
+                "CharacterEncoding": "UTF-8",
+                "Directory": "cam-01",
+                "Enable": True,
+                "Password": "ftppass",
+                "Port": 21,
+                "Protocol": "FTP",
+                "TimeOut": 0,
+                "UserName": "ftpupload",
+            },
+            {
+                "Address": "",
+                "CharacterEncoding": "UTF-8",
+                "Directory": "",
+                "Enable": False,
+                "Password": "",
+                "Port": 21,
+                "Protocol": "NFS",
+                "UserName": "",
+            },
+        ]
+
+    def test_ip2m_nas_write_skips_cgi_and_uses_full_table(self):
+        client = self.nas_client()
+        table = self.nas_table()
+        with mock.patch.object(client, "cgi_text") as cgi_text, mock.patch.object(
+            client, "rpc_get_config", return_value=table
+        ), mock.patch.object(client, "rpc_set_config") as rpc_set:
+            result = client.set_section_changes(
+                "NAS", {"NAS[0].Enable": "false"}
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        cgi_text.assert_not_called()
+        self.assertFalse(table[0]["Enable"])
+        self.assertEqual(table[0]["Password"], "ftppass")
+        self.assertEqual(table[0]["Address"], "192.168.2.8")
+        self.assertEqual(table[0]["Directory"], "cam-01")
+        self.assertFalse(table[1]["Enable"])
+        rpc_set.assert_called_once()
+        self.assertEqual(rpc_set.call_args[0][0], "NAS")
+        self.assertEqual(
+            rpc_set.call_args[1]["timeout"], camera.NAS_RPC_TIMEOUT
+        )
+
+    def test_ip2m_nas_write_preserves_other_fields(self):
+        client = self.nas_client()
+        table = self.nas_table()
+        with mock.patch.object(
+            client, "rpc_get_config", return_value=table
+        ), mock.patch.object(client, "rpc_set_config"):
+            client.set_section_changes(
+                "NAS", {"NAS[0].UserName": "upload2"}
+            )
+        self.assertEqual(table[0]["UserName"], "upload2")
+        self.assertEqual(table[0]["Password"], "ftppass")
+        self.assertEqual(table[0]["Port"], 21)
+        self.assertEqual(table[0]["TimeOut"], 0)
+        self.assertTrue(table[0]["Enable"])
+
+    def test_other_models_keep_cgi_first_for_nas(self):
+        client = self.nas_client(model="amcrest-ip3m-943")
+        with mock.patch.object(
+            client, "cgi_text", return_value="OK"
+        ) as cgi_text, mock.patch.object(client, "rpc_get_config") as rpc_get:
+            result = client.set_section_changes(
+                "NAS", {"NAS[0].Enable": "false"}
+            )
+        self.assertEqual(result, "OK")
+        self.assertEqual(
+            cgi_text.call_args[0][1]["NAS[0].Enable"], "false"
+        )
+        rpc_get.assert_not_called()
+
+    def test_nas_write_retries_once_after_a_read_drop(self):
+        client = self.nas_client()
+        with mock.patch(
+            "camera.NAS_WRITE_RETRY_DELAY", 0
+        ), mock.patch.object(
+            client, "_camera_port_open", return_value=True
+        ), mock.patch.object(
+            client,
+            "rpc_get_config",
+            side_effect=[
+                camera.CameraError("drop"),
+                self.nas_table(),
+                self.nas_table(),
+            ],
+        ) as rpc_get, mock.patch.object(
+            client, "rpc_set_config"
+        ) as rpc_set:
+            result = client.set_section_changes(
+                "NAS", {"NAS[0].Enable": "false"}
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        self.assertEqual(rpc_get.call_count, 3)
+        sent = rpc_set.call_args[0][1]
+        self.assertFalse(sent[0]["Enable"])
+        self.assertEqual(sent[0]["Password"], "ftppass")
+
+    def test_nas_write_rereads_and_rewrites_when_not_applied(self):
+        client = self.nas_client()
+        with mock.patch(
+            "camera.NAS_WRITE_RETRY_DELAY", 0
+        ), mock.patch.object(
+            client, "_camera_port_open", return_value=True
+        ), mock.patch.object(
+            client, "rpc_get_config",
+            side_effect=lambda name, timeout=None: self.nas_table(),
+        ), mock.patch.object(
+            client,
+            "rpc_set_config",
+            side_effect=[camera.CameraError("drop"), None],
+        ) as rpc_set:
+            result = client.set_section_changes(
+                "NAS", {"NAS[0].Enable": "false"}
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        self.assertEqual(rpc_set.call_count, 2)
+        self.assertFalse(rpc_set.call_args[0][1][0]["Enable"])
+
+    def test_nas_write_skips_second_write_when_first_applied(self):
+        client = self.nas_client()
+        applied = {"value": False}
+
+        def get_config(name, timeout=None):
+            table = self.nas_table()
+            if applied["value"]:
+                table[0]["Enable"] = False
+            return table
+
+        def set_config(name, table, timeout=None):
+            applied["value"] = True
+            raise camera.CameraError("drop")
+
+        with mock.patch(
+            "camera.NAS_WRITE_RETRY_DELAY", 0
+        ), mock.patch.object(
+            client, "_camera_port_open", return_value=True
+        ), mock.patch.object(
+            client, "rpc_get_config", side_effect=get_config
+        ), mock.patch.object(
+            client, "rpc_set_config", side_effect=set_config
+        ) as rpc_set:
+            result = client.set_section_changes(
+                "NAS", {"NAS[0].Enable": "false"}
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        self.assertEqual(rpc_set.call_count, 1)
+
+    def test_nas_write_raises_after_two_failures(self):
+        client = self.nas_client()
+        with mock.patch(
+            "camera.NAS_WRITE_RETRY_DELAY", 0
+        ), mock.patch.object(
+            client, "_camera_port_open", return_value=True
+        ), mock.patch.object(
+            client, "rpc_get_config", side_effect=camera.CameraError("drop")
+        ) as rpc_get, mock.patch.object(
+            client, "rpc_set_config"
+        ) as rpc_set:
+            with self.assertRaises(camera.CameraError) as raised:
+                client.set_section_changes(
+                    "NAS", {"NAS[0].Enable": "false"}
+                )
+        self.assertIn("NAS write failed over RPC2", str(raised.exception))
+        self.assertEqual(rpc_get.call_count, 3)
+        rpc_set.assert_not_called()
+
+
+class PerCallTimeoutTests(unittest.TestCase):
+    def test_snapshot_forwards_per_call_timeout(self):
+        client = camera.CameraClient(
+            "127.0.0.1", 80, "admin", "testpass", timeout=2, auth="basic"
+        )
+        with mock.patch.object(
+            client, "get", return_value=(200, {}, b"x")
+        ) as get:
+            client.snapshot(timeout=30)
+        get.assert_called_once_with(
+            "/cgi-bin/snapshot.cgi", {"channel": "0"}, timeout=30
+        )
+
+    def test_get_timeout_is_applied_to_the_request(self):
+        with MockCamera(delay=0.5) as mock_camera:
+            client = camera.CameraClient(
+                "127.0.0.1",
+                mock_camera.port,
+                "admin",
+                "testpass",
+                timeout=2,
+                auth="basic",
+            )
+            with self.assertRaises(camera.CameraError):
+                client.get("/cgi-bin/test", timeout=0.1)
 
 
 if __name__ == "__main__":

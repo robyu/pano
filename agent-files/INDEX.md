@@ -38,13 +38,19 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   interface, IP2M-842 Basic-auth correction, cam-01 firmware/mask/mirror, ARP,
   next steps; plus 2026-11-06 live motion-model verification (legacy mask
   operative, only window0 populated, windows 1-3 empty/inert) and the cam-05
-  12-row anomaly
+  12-row anomaly; 2026-11-29 manual-record probe (RecordMode `[F]` DAV upload),
+  snapManager.snapshot stub, recordManager.getState crash
 * agent-files/determine-ftp-timeout-units.md - probe plan to determine the
   IP2M-842 `NAS[0].TimeOut` units and whether `0` means no timeout: fake FTP
   server, test matrix, measurement, restore, interpretation
+* agent-files/investigate-disable-nas.md - RESOLVED investigation of reliable
+  `NAS[0].Enable=false` on the IP2M-842: verified RPC2 full-table write path,
+  corrected root cause (CGI flat NAS write, not the RPC2 name), retry/verify
+  implementation, suspend compatibility, tests, workaround
 * agent-files/amcrest-rpc2-api.md - reverse-engineered RPC2 JSON API: endpoints,
   login handshake (realm/random + doubled MD5), session/cookie, configManager
-  getConfig/setConfig tables, CGI-vs-RPC2 behavior, open questions
+  getConfig/setConfig tables, CGI-vs-RPC2 behavior, verified NAS full-table
+  write path, 2026-11-29 manual-record / snapshot method probes, open questions
 * agent-files/dahua-rpc-api-index.md - index of the third_party/dahua-rpc-api
   submodule: module-by-module contents, session/keepalive notes, cookie caveat
 * agent-files/amcrest-cameras-from-log.md - Amcrest cam config (TCP/IP, FTP, encode,
@@ -80,14 +86,16 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   override (auto-detected at login), LAN bind (`--bind`, `--allow-host`), root
   URL, reachability check, browser launch, `--state-dir`/`--state-file`/
   `--backup-dir`, protocol logging to `<state-dir>/log-<ip>.log` with
-  `--log-level`/`--log-file`; phase 4b `--noui --config {read,write}`
+  `--log-level`/`--log-file`, `--no-nas-suspend` (default-on NAS/FTP suspend
+  around snapshot loads); phase 4b `--noui --config {read,write}`
   with `--config-file`, `--dry-run`, `--include-secrets`, `--pano-config`,
   `--password-env`; firmware query `--noui --firmware` (RPC2
   `magicBox.getProductDefinition`, never the crash-prone
   `getSoftwareVersion` CGI)
 * amcrest-console/server.py - LAN server: Host/Origin checks, browser login,
-  single in-memory session, snapshot proxy, motion mask GET/PUT, config
-  GET/POST, full backup download, state endpoint, API/protocol logging
+  single in-memory session, snapshot proxy with temporary NAS[n].Enable
+  suspend/restore (30 s deadline), motion mask GET/PUT, config GET/POST, full
+  backup download, state endpoint, API/protocol logging
 * amcrest-console/schemas.py - phase 3 allowlisted config sections, field
   metadata, form groups, validation and secret flags
 * amcrest-console/configfile.py - phase 4b non-interactive config read/write:
@@ -103,7 +111,10 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   redaction, corrupt-file quarantine
 * amcrest-console/static/ - frontend (index.html, app.js, style.css): Legacy mask
   editor tab plus read-only Region masks tab (all four MotionDetectWindow grids,
-  color legend, horizontal flip for legacy alignment), snapshot + motion mask
+  color legend, horizontal flip for legacy alignment), snapshot + motion mask,
+  a 30 s abortable snapshot fetch that surfaces NAS suspend warnings,
+  and a global busy/spinner status (elapsed seconds, aria-busy, snapshot overlay)
+  for in-flight snapshot/mask/config requests
 * amcrest-console/discover.py - phase 0 discovery: CLI camera target, preemptive
   Basic (IP2M-842) / Digest (IP3M-943) with model detection, skips the
   IP2M-842 getSoftwareVersion web-server crash, sanitized config/snapshot fixtures,
@@ -111,18 +122,19 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * amcrest-console/tests/test_discover.py - unittest coverage for parsing, redaction,
   pano credential lookup, Basic/Digest auth, JPEG dimensions, full-row mask writes
 * amcrest-console/tests/test_camera.py - client tests: credential verify, identity
-  caching/skip, backoff, request serialization, mask mirroring, log redaction and
-  truncation
+  caching/skip, backoff, request serialization, per-call timeouts, mask mirroring,
+  log redaction and truncation
 * amcrest-console/tests/test_server.py - server tests: Host/Origin rejection,
-  single-session replacement, login/cookie, snapshot proxy, logout, static
-  serving, motion get/apply, stale revision, write verification, mirror creation
+  single-session replacement, login/cookie, snapshot proxy with NAS
+  suspend/restore on success/failure/timeout, logout, static serving, motion
+  get/apply, stale revision, write verification, mirror creation
 * amcrest-console/tests/test_mask.py - mask codec tests: LSB order, round-trip,
   boundaries, invalid shapes, revision
 * amcrest-console/tests/test_state.py - mirror tests: slug/path, atomic write,
   0600, redaction, corrupt/schema quarantine
 * amcrest-console/tests/test_console.py - CLI tests: default `log-<ip>.log`,
   `--log-file` override, parent creation, 0600, bind/allow-host,
-  backup-dir forwarding, LAN URL listing
+  backup-dir forwarding, `--no-nas-suspend` forwarding, LAN URL listing
 * amcrest-console/tests/test_schemas.py - section/field metadata, secret and
   dangerous flags, validation/normalization tests
  * amcrest-console/tests/test_cgi_config.py - canonical revisions, diff/RMW,

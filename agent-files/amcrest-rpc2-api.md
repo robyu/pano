@@ -1,6 +1,6 @@
 ---
 title: Amcrest/Dahua RPC2 API (reverse-engineered)
-update: 2026-11-03 18:59 PST
+update: 2026-11-29 12:18 PST
 tags: amcrest, dahua, rpc2, api, motion-mask
 ---
 
@@ -98,6 +98,28 @@ Configuration methods used by the UI:
 The camera's UI also uses `configManager.getDefault`, `system.listService`,
 `global.getCurrentTime`, etc. (`jsCore/rpcCore.js`, `js/set.js`).
 
+### `NAS` (FTP) write path — verified 2026-11-29
+
+The `recordStorageConfig` FTP tab (`js/recordStorageConfig.js`) writes:
+
+```js
+configManager.setConfig("NAS", <full 4-row NAS array>, callback)
+```
+
+The config name is `NAS` (not `recordStorageConfig`), and the write only works
+when it carries the **complete** NAS table. `getConfig("NAS")` returns a list of
+rows (`Protocol` FTP/NFS/ISCSI/SMB) with every field, including the plaintext
+FTP `Password`.
+
+Verified on cam-01 (IP2M-842, fw 2.212.0000.2.R): read the table over RPC2, set
+`table[0].Enable=false`, then `configManager.setConfig` with
+`{"name":"NAS","table":<full table>,"options":""}`. The change was confirmed by
+CGI and RPC2 re-read; `Address`, `Directory`, `Port`, `TimeOut`, `UserName` and
+the password was preserved. The flat CGI write
+(`action=setConfig&NAS[0].Enable=false`) is always rejected with body `Error`
+and can restart the web server, so the console skips it for the 842 and writes
+NAS via RPC2 only (`CameraClient.set_nas_changes`).
+
 ### `magicBox.getProductDefinition`
 
 Reads one field of the product definition. The built-in "Edition Info" page
@@ -145,6 +167,47 @@ prefer `getSerialNo` for inventory.
   fallback sends the full MotionDetect table through
   `configManager.setConfig`, then verifies by re-reading via CGI.
 
+## Manual record and snapshot probes (2026-11-29)
+
+Live RPC2 probes on IP2M-842 fw 2.212.0000.2.R (cam-01, cam-03). All config
+was restored.
+
+### `RecordMode` — working manual FTP trigger
+
+`configManager.setConfig` with `name=RecordMode`, table `[{"Mode":1}]` starts
+manual recording; `[{"Mode":0}]` restores automatic mode. This is the same
+write the built-in Recording Control page makes (`recordCtrlConfig.js`,
+`rc_mode_1`/`rc_mode_0`/`rc_mode_2`). With `RecordStoragePoint.ManualRecord.FTP
+= true` and `NAS[0]` enabled, the clip uploads as `[F]` DAV:
+
+* cam-01: `12.12.48-12.13.02[F][0@0][0].dav` after ~15 s in Mode 1.
+* cam-03: `12.13.17-12.13.17[F][0@0][0].dav_` after ~6 s in Mode 1.
+
+Motion clips carry `[M]`; manual clips carry `[F]`.
+
+### `snapManager.snapshot` — not usable on this firmware
+
+Returns `{"result":false,"params":null,"error":null}` for `{}`,
+`{"channel":0}`, `{"channel":99}`, `channel`+`type` 0/1/2, `snapType` 0/1/2,
+`picType`, `mode`, and `name:"ManualSnapShot"`. `snapManager.factory.instance`
+returns 405 Method not allowed; `getCaps` only reports
+`SupportSnapSchedule:true`. No on-demand still upload was produced.
+
+### `recordManager.getState` — crashes the camera web server
+
+`{}` returns 400 Bad request. `{"channel":0}` closes the connection and takes
+down ports 80/554/37777; ICMP still answers. Recovery took ~3.5 min (recovered
+by 12:12 local). Do not call `recordManager.getState` or other
+`recordManager.*` methods on the 842. `recordManager.getCaps` is safe.
+
+### Still images
+
+Camera-generated JPEGs are event-driven (`VideoDetectSnapShot.FTP=true`; motion
+files `[M].jpg`). No proven on-demand still trigger. `/cgi-bin/snapshot.cgi`
+only returns the JPEG to the HTTP caller. A console-side snapshot upload
+(fetch `snapshot.cgi`, FTP the JPEG) is the deterministic one-shot alternative,
+but it is not the camera's FTP path.
+
 ## Open questions / risks
 
 * **Login hash case (resolved 2026-11-03).** RPC2 login returned
@@ -173,8 +236,10 @@ prefer `getSerialNo` for inventory.
   calls (a cookie jar alone does not help). Verified against cam-03:
   `configManager.getConfig` and `configManager.setConfig` both succeed.
   Regression symptom: login succeeds, first `/RPC2` call returns HTML, 502.
-* **Field coverage.** Only `MotionDetect` is exercised. Other config sections
-  should use the same envelope; verify each table's JSON shape against CGI.
+* **Field coverage.** `MotionDetect` and `NAS` are exercised. `NAS` uses an
+  RPC2 full-table read-modify-write (verified 2026-11-29); other config sections
+  should use the same envelope, but verify each table's JSON shape against CGI
+  before switching.
 * **Firmware variance.** The handshake and error strings come from the IP2M-842
   UI; IP3M-943B may differ. Test before relying on RPC2 there.
 

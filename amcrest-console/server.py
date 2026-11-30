@@ -14,11 +14,13 @@ block cross-origin writes. Camera credentials are kept in memory only.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hmac
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import socket
 import sys
@@ -51,6 +53,8 @@ STATIC_FILES = {
 }
 COOKIE_NAME = "amcrest_session"
 MAX_BODY = 65536
+NAS_SNAPSHOT_TIMEOUT = 30.0
+NAS_ENABLE_PATTERN = re.compile(r"^NAS\[(\d+)\]\.Enable$")
 
 LOG = logging.getLogger("amcrest.server")
 
@@ -71,6 +75,16 @@ def _is_client_disconnect(error: BaseException) -> bool:
 
 def _clean_address(value: str) -> str:
     return str(value).split("%", 1)[0]
+
+
+def _header_text(value: Any) -> str:
+    """Return a safe single-line value for an informational response header."""
+    return (
+        redact_text(str(value))
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()[:300]
+    )
 
 
 def local_ip_addresses() -> list:
@@ -154,6 +168,7 @@ class ConsoleServer(ThreadingHTTPServer):
         state_path: Optional[Path] = None,
         allow_hosts: Optional[list] = None,
         backup_dir: Optional[Path] = None,
+        suspend_nas: bool = True,
     ) -> None:
         super().__init__(address, ConsoleHandler)
         self.camera_config = camera_config
@@ -162,6 +177,8 @@ class ConsoleServer(ThreadingHTTPServer):
         self.backup_dir = (
             Path(backup_dir) if backup_dir else state.DEFAULT_BACKUP_DIR
         )
+        self.suspend_nas_enabled = bool(suspend_nas)
+        self.nas_lock = threading.Lock()
         self.session: Optional[Dict[str, Any]] = None
         self.session_lock = threading.Lock()
         self.login_failures: Dict[str, int] = {}
@@ -349,6 +366,119 @@ class ConsoleServer(ThreadingHTTPServer):
         if self.state_path is not None:
             state.save(self.state_path, doc)
         return doc
+
+    def suspend_nas(self, client: CameraClient) -> Dict[str, Any]:
+        """Disable every live ``NAS[n].Enable`` and cache the original values."""
+        live = client.get_section("NAS")
+        states = {
+            key: value
+            for key, value in live["values"].items()
+            if NAS_ENABLE_PATTERN.match(key)
+        }
+        changes = {
+            key: "false"
+            for key, value in states.items()
+            if str(value).strip().lower() != "false"
+        }
+        cache: Dict[str, Any] = {
+            "states": states,
+            "changed": sorted(changes),
+            "error": None,
+        }
+        if not changes:
+            LOG.info("NAS suspend skipped: no enabled slots")
+            return cache
+        LOG.info("NAS suspend start keys=%s", cache["changed"])
+        try:
+            result = configfile.write_and_verify(
+                client, "NAS", changes, live["values"], log=LOG
+            )
+        except CameraError as error:
+            cache["error"] = str(error)
+            LOG.warning(
+                "NAS suspend failed keys=%s: %s", cache["changed"], error
+            )
+            return cache
+        if result.get("disconnected"):
+            cache["error"] = (
+                result.get("error") or "camera disconnected during NAS suspend"
+            )
+        elif result.get("mismatches"):
+            cache["error"] = "NAS suspend verification failed: {}".format(
+                ", ".join(sorted(result["mismatches"]))
+            )
+        if cache["error"]:
+            LOG.warning(
+                "NAS suspend incomplete keys=%s: %s",
+                cache["changed"],
+                cache["error"],
+            )
+            return cache
+        self.save_config_section(
+            "NAS",
+            result["values"],
+            duplicates=result.get("duplicates") or [],
+            verified=True,
+            last_apply=state.now_iso(),
+        )
+        LOG.info("NAS suspend ok keys=%s", cache["changed"])
+        return cache
+
+    def restore_nas(
+        self, client: CameraClient, cache: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Restore the ``NAS[n].Enable`` values changed by :meth:`suspend_nas`."""
+        changed = list(cache.get("changed") or [])
+        states = cache.get("states") or {}
+        outcome: Dict[str, Any] = {"restored": [], "error": None}
+        if not changed:
+            return outcome
+        target = {key: states[key] for key in changed if key in states}
+        if not target:
+            return outcome
+        try:
+            live = client.get_section("NAS")
+            # Diff only the slots we changed. Diffing the whole section would
+            # validate unused rows too, and the camera reports empty Address/
+            # Directory for those, which the schema rejects as empty text.
+            changes = cgi_config.diff_changes("NAS", live["values"], target)
+            if not changes:
+                LOG.info("NAS restore skipped: original state already present")
+                return outcome
+            result = configfile.write_and_verify(
+                client, "NAS", changes, live["values"], log=LOG
+            )
+        except (CameraError, cgi_config.ConfigError) as error:
+            outcome["error"] = str(error)
+            LOG.warning(
+                "NAS restore failed keys=%s: %s", changed, error
+            )
+            return outcome
+        if result.get("disconnected"):
+            outcome["error"] = (
+                result.get("error") or "camera disconnected during NAS restore"
+            )
+        elif result.get("mismatches"):
+            outcome["error"] = "NAS restore verification failed: {}".format(
+                ", ".join(sorted(result["mismatches"]))
+            )
+        if outcome["error"]:
+            LOG.warning(
+                "NAS restore incomplete keys=%s: %s",
+                sorted(changes),
+                outcome["error"],
+            )
+            return outcome
+        outcome["restored"] = sorted(changes)
+        self.save_config_section(
+            "NAS",
+            result["values"],
+            duplicates=result.get("duplicates") or [],
+            verified=True,
+            last_apply=state.now_iso(),
+        )
+        LOG.info("NAS restore ok keys=%s", outcome["restored"])
+        return outcome
 
     def read_sections(
         self, client: CameraClient
@@ -666,21 +796,106 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         client = self._require_session()
         if client is None:
             return
-        headers, body = client.snapshot()
-        LOG.debug("snapshot response bytes=%d", len(body))
-        content_type = headers.get("Content-Type") or "image/jpeg"
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        try:
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            LOG.debug(
-                "snapshot client disconnected bytes=%d", len(body)
-            )
-            self.close_connection = True
+        LOG.info("snapshot request start")
+        cache: Optional[Dict[str, Any]] = None
+        suspend_error: Optional[str] = None
+        snapshot_error: Optional[CameraError] = None
+        headers: Dict[str, str] = {}
+        body = b""
+        with self.server.nas_lock:
+            if self.server.suspend_nas_enabled:
+                cache = self.server.suspend_nas(client)
+                suspend_error = cache.get("error")
+            if suspend_error:
+                # Do not make the browser wait on a camera whose storage service
+                # is blocking NAS writes: report the failure promptly, then
+                # restore whatever the partial attempt changed.
+                self._send_json(
+                    HTTPStatus.BAD_GATEWAY,
+                    {
+                        "error": "NAS/FTP could not be disabled; snapshot skipped",
+                        "nas_suspend_error": suspend_error,
+                    },
+                )
+                if cache:
+                    outcome = self.server.restore_nas(client, cache)
+                    if outcome.get("error"):
+                        LOG.warning(
+                            "NAS restore failed after suspend error: %s",
+                            outcome["error"],
+                        )
+                return
+            try:
+                headers, body = client.snapshot(
+                    timeout=NAS_SNAPSHOT_TIMEOUT
+                )
+            except CameraError as error:
+                snapshot_error = error
+                LOG.warning("snapshot request failed: %s", error)
+            if snapshot_error is not None:
+                restore_error: Optional[str] = None
+                if cache:
+                    outcome = self.server.restore_nas(client, cache)
+                    restore_error = outcome.get("error")
+                message = redact_text(str(snapshot_error))
+                lowered = message.lower()
+                timed_out = "timed out" in lowered or "timeout" in lowered
+                payload: Dict[str, Any] = {
+                    "error": (
+                        "motion mask image did not load within 30 seconds"
+                        if timed_out
+                        else "motion mask image download failed: {}".format(
+                            message[:300]
+                        )
+                    )
+                }
+                if suspend_error:
+                    payload["nas_suspend_error"] = suspend_error
+                if restore_error:
+                    payload["nas_restore_error"] = restore_error
+                self._send_json(
+                    HTTPStatus.GATEWAY_TIMEOUT
+                    if timed_out
+                    else HTTPStatus.BAD_GATEWAY,
+                    payload,
+                )
+                return
+            LOG.debug("snapshot response bytes=%d", len(body))
+            content_type = headers.get("Content-Type") or "image/jpeg"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if self.server.suspend_nas_enabled:
+                self.send_header(
+                    "X-NAS-Suspended",
+                    str(len((cache or {}).get("changed") or [])),
+                )
+            if suspend_error:
+                self.send_header(
+                    "X-NAS-Suspend-Warning", _header_text(suspend_error)
+                )
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+            ):
+                LOG.debug(
+                    "snapshot client disconnected bytes=%d", len(body)
+                )
+                self.close_connection = True
+            finally:
+                if cache:
+                    outcome = self.server.restore_nas(client, cache)
+                    if outcome.get("error"):
+                        LOG.warning(
+                            "NAS restore failed after snapshot: %s",
+                            outcome["error"],
+                        )
 
     def _api_motion_get(self) -> None:
         client = self._require_session()
@@ -895,6 +1110,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if client is None:
             return
 
+        LOG.info("config apply request start name=%s", name)
         section = client.get_section(name)
         if section["duplicates"]:
             self._send_json(
@@ -956,14 +1172,20 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if name in schemas.DANGEROUS_SECTIONS:
             backup_file, _backup = self.server.write_backup(client)
 
-        result = configfile.write_and_verify(
-            client,
-            name,
-            normalized,
-            section["values"],
-            backup_path=backup_file,
-            log=LOG,
+        lock = (
+            self.server.nas_lock
+            if name == configfile.NAS_SECTION
+            else contextlib.nullcontext()
         )
+        with lock:
+            result = configfile.write_and_verify(
+                client,
+                name,
+                normalized,
+                section["values"],
+                backup_path=backup_file,
+                log=LOG,
+            )
 
         if result["disconnected"]:
             doc = self.server.save_config_section(
@@ -1061,6 +1283,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if client is None:
             return
 
+        LOG.info("motion apply request start")
         current = client.get_motion()
         legacy = current.get("legacy")
         if not legacy or len(legacy) != mask.ROWS:

@@ -10,6 +10,11 @@
   <main>
     <h1>Amcrest Console</h1>
 
+    <div id="busy" class="busy" role="status" aria-live="polite" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="busy-text"></span>
+    </div>
+
     <section id="login-view" hidden>
       <p class="muted">Sign in to the camera. Credentials stay in the proxy's memory.</p>
       <form id="login-form">
@@ -24,7 +29,7 @@
       </form>
     </section>
 
-    <section id="console-view" hidden>
+    <section id="console-view" aria-busy="false" hidden>
       <div class="toolbar">
         <span id="camera-name" class="camera-name"></span>
         <button id="refresh" type="button">Refresh snapshot</button>
@@ -40,7 +45,7 @@
       </div>
 
       <section id="motion-view" role="tabpanel" aria-labelledby="view-motion">
-        <div class="snapshot-wrap">
+        <div class="snapshot-wrap" aria-busy="false">
           <img id="snapshot" alt="Camera snapshot">
           <svg id="mask-overlay" viewBox="0 0 22 18" preserveAspectRatio="none"
                aria-label="Legacy motion mask: red cells are motion-sensitive, unpainted cells are ignored"

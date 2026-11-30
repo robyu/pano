@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -33,6 +34,7 @@ class MockCamera:
         self.rpc_logins = 0
         self.ignore_writes = False
         self.reject_cgi_sections = set()
+        self.reject_rpc_sections = set()
         self.rpc_realm = "Login to TestCam"
         self.rpc_random = "1234567"
         self.rpc_session = 98765
@@ -69,6 +71,9 @@ class MockCamera:
                 "NAS[0].Password": "ftppass",
                 "NAS[0].CharacterEncoding": "UTF-8",
                 "NAS[0].TimeOut": "0",
+                "NAS[1].Address": "",
+                "NAS[1].Protocol": "NFS",
+                "NAS[1].Enable": "false",
             },
             "NTP": {
                 "NTP.Address": "clock.isc.org",
@@ -189,8 +194,35 @@ class MockCamera:
             def rpc_table_for(self, name):
                 if name == "MotionDetect":
                     return self.rpc_table()
+                if name == "NAS":
+                    return self.nas_rpc_table()
                 with outer.lock:
                     return copy.deepcopy(outer.rpc_tables.get(name))
+
+            def nas_rpc_table(self):
+                with outer.lock:
+                    values = dict(outer.sections.get("NAS", {}))
+                rows = {}
+                for key, value in values.items():
+                    match = re.match(r"NAS\[(\d+)\]\.([A-Za-z0-9_]+)$", key)
+                    if not match:
+                        continue
+                    index = int(match.group(1))
+                    field = match.group(2)
+                    if field in ("Port", "TimeOut"):
+                        converted = int(value)
+                    elif field == "Enable":
+                        converted = str(value).strip().lower() == "true"
+                    else:
+                        converted = value
+                    rows.setdefault(index, {})[field] = converted
+                return [rows[index] for index in sorted(rows)]
+
+            @staticmethod
+            def rpc_flat_value(value):
+                if isinstance(value, bool):
+                    return "true" if value else "false"
+                return str(value)
 
             def send_json(self, value, headers=None):
                 body = json.dumps(value).encode()
@@ -289,6 +321,17 @@ class MockCamera:
                         table = params.get("table") or []
                         with outer.lock:
                             outer.rpc_set_configs.append(params)
+                        if name in outer.reject_rpc_sections:
+                            self.send_json(
+                                {
+                                    "id": payload.get("id"),
+                                    "result": False,
+                                    "error": {"code": 5, "message": "Error"},
+                                    "params": {"error": "Error"},
+                                }
+                            )
+                            return
+                        with outer.lock:
                             if not outer.ignore_writes and table:
                                 if name == "MotionDetect" and isinstance(table, list):
                                     region = table[0].get("Region")
@@ -304,6 +347,16 @@ class MockCamera:
                                     level = table[0].get("Level")
                                     if isinstance(level, int):
                                         outer.motion_level = str(level)
+                                elif name == "NAS" and isinstance(table, list):
+                                    flat = {}
+                                    for index, row in enumerate(table):
+                                        if not isinstance(row, dict):
+                                            continue
+                                        for field, value in row.items():
+                                            flat[
+                                                "NAS[{}].{}".format(index, field)
+                                            ] = self.rpc_flat_value(value)
+                                    outer.sections["NAS"] = flat
                                 elif name in outer.rpc_tables:
                                     outer.rpc_tables[name] = copy.deepcopy(table)
                         self.send_json(
@@ -421,6 +474,13 @@ class ServerTestCase(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.daemon = True
         self.thread.start()
+        for target, name in (
+            ("camera.NAS_WRITE_RETRY_DELAY", 0),
+            ("configfile.NAS_VERIFY_RETRY_DELAY", 0),
+        ):
+            patcher = mock.patch(target, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.server.shutdown()
@@ -642,6 +702,170 @@ class LoginTests(ServerTestCase):
         self.assertEqual(json.loads(body), {"authenticated": False})
 
 
+class SnapshotNasTests(ServerTestCase):
+    def setUp(self):
+        super().setUp()
+        _status, _headers, self.cookie = self.login()
+        self.client = self.server.get_session()["client"]
+
+    def snapshot(self):
+        return self.request(
+            "GET", BASE + "api/snapshot", headers={"Cookie": self.cookie}
+        )
+
+    def nas_enable(self, index):
+        return self.mock.sections["NAS"]["NAS[{}].Enable".format(index)]
+
+    def wait_for(self, predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail("condition was not met within {}s".format(timeout))
+
+    def test_snapshot_disables_and_restores_all_enabled_slots(self):
+        self.mock.sections["NAS"]["NAS[1].Enable"] = "true"
+        seen = {}
+        original = self.client.snapshot
+
+        def capture(channel=0, timeout=None):
+            seen["nas0"] = self.nas_enable(0)
+            seen["nas1"] = self.nas_enable(1)
+            seen["timeout"] = timeout
+            return original(channel=channel, timeout=timeout)
+
+        with mock.patch.object(self.client, "snapshot", side_effect=capture):
+            status, headers, body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"\xff\xd8\xff\xd9")
+        self.assertEqual(seen["nas0"], "false")
+        self.assertEqual(seen["nas1"], "false")
+        self.assertEqual(seen["timeout"], 30.0)
+        self.wait_for(lambda: self.nas_enable(0) == "true")
+        self.wait_for(lambda: self.nas_enable(1) == "true")
+
+        def mirror_restored():
+            saved = state.load(self.state_path) or {}
+            values = (
+                (saved.get("configuration") or {})
+                .get("NAS", {})
+                .get("values")
+                or {}
+            )
+            return (
+                values.get("NAS[0].Enable") == "true"
+                and values.get("NAS[1].Enable") == "true"
+            )
+
+        self.wait_for(mirror_restored)
+        self.assertEqual(headers.get("X-NAS-Suspended"), "2")
+
+    def test_snapshot_does_not_write_when_all_slots_are_disabled(self):
+        self.mock.sections["NAS"]["NAS[0].Enable"] = "false"
+        status, headers, _body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-NAS-Suspended"), "0")
+        self.assertEqual(self.mock.set_configs, [])
+        self.assertEqual(self.mock.rpc_set_configs, [])
+        self.assertEqual(self.nas_enable(0), "false")
+
+    def test_snapshot_restores_only_slots_that_were_enabled(self):
+        status, _headers, _body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.wait_for(
+            lambda: len(
+                [
+                    params
+                    for params in self.mock.rpc_set_configs
+                    if params.get("name") == "NAS"
+                ]
+            )
+            == 2
+        )
+        self.assertEqual(self.nas_enable(0), "true")
+        self.assertEqual(self.nas_enable(1), "false")
+        nas_writes = [
+            params["table"]
+            for params in self.mock.rpc_set_configs
+            if params.get("name") == "NAS"
+        ]
+        self.assertEqual(len(nas_writes), 2)
+        for table in nas_writes:
+            self.assertEqual(len(table), 2)
+            self.assertFalse(table[1]["Enable"])
+        self.assertFalse(nas_writes[0][0]["Enable"])
+        self.assertTrue(nas_writes[1][0]["Enable"])
+
+    def test_snapshot_restore_ignores_empty_unused_nas_slots(self):
+        # The camera reports empty Address/Directory for unused NAS rows; a
+        # whole-section diff would reject them and skip the restore.
+        self.assertEqual(self.mock.sections["NAS"]["NAS[1].Address"], "")
+        status, _headers, _body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.wait_for(lambda: self.nas_enable(0) == "true")
+        self.assertEqual(self.nas_enable(1), "false")
+
+    def test_snapshot_timeout_restores_nas_and_reports_failure(self):
+        seen = {}
+
+        def fail(channel=0, timeout=None):
+            seen["nas0"] = self.nas_enable(0)
+            raise camera.CameraError("cannot reach camera: timed out")
+
+        with mock.patch.object(self.client, "snapshot", side_effect=fail):
+            status, _headers, body = self.snapshot()
+        self.assertEqual(status, 504)
+        self.assertEqual(seen["nas0"], "false")
+        self.assertEqual(
+            json.loads(body)["error"],
+            "motion mask image did not load within 30 seconds",
+        )
+        self.assertEqual(self.nas_enable(0), "true")
+
+    def test_suspend_failure_skips_snapshot_and_warns(self):
+        self.mock.reject_rpc_sections = {"NAS"}
+        calls = {"snapshot": 0}
+        original = self.client.snapshot
+
+        def counted(channel=0, timeout=None):
+            calls["snapshot"] += 1
+            return original(channel=channel, timeout=timeout)
+
+        with mock.patch.object(self.client, "snapshot", side_effect=counted):
+            status, _headers, body = self.snapshot()
+        payload = json.loads(body)
+        self.assertEqual(status, 502)
+        self.assertEqual(calls["snapshot"], 0)
+        self.assertIn("snapshot skipped", payload["error"])
+        self.assertIn("nas_suspend_error", payload)
+        self.assertEqual(self.nas_enable(0), "true")
+
+    def test_restore_failure_still_returns_image(self):
+        original = self.client.snapshot
+
+        def snapshot_then_break_restore(channel=0, timeout=None):
+            self.mock.reject_rpc_sections = {"NAS"}
+            return original(channel=channel, timeout=timeout)
+
+        with mock.patch.object(
+            self.client,
+            "snapshot",
+            side_effect=snapshot_then_break_restore,
+        ):
+            status, _headers, body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"\xff\xd8\xff\xd9")
+        self.assertEqual(self.nas_enable(0), "false")
+
+    def test_suspend_can_be_disabled(self):
+        self.server.suspend_nas_enabled = False
+        status, headers, _body = self.snapshot()
+        self.assertEqual(status, 200)
+        self.assertNotIn("X-NAS-Suspended", headers)
+        self.assertEqual(self.mock.set_configs, [])
+
+
 class MotionTests(ServerTestCase):
     def setUp(self):
         super().setUp()
@@ -837,6 +1061,9 @@ class StaticTests(ServerTestCase):
         self.assertIn(b"config-form", body)
         self.assertIn(b"Download backup", body)
         self.assertIn(b"Raw configuration", body)
+        self.assertIn(b'id="busy"', body)
+        self.assertIn(b"busy-text", body)
+        self.assertIn(b'aria-busy="false"', body)
 
     def test_unknown_static_is_not_found(self):
         status, _headers, _body = self.request("GET", BASE + "static/../server.py")
@@ -1363,9 +1590,15 @@ class ClientDisconnectTests(unittest.TestCase):
 
     def test_snapshot_swallows_client_disconnect(self):
         handler = self.make_handler()
-        handler._require_session = lambda: mock.Mock(
-            snapshot=lambda: ({"Content-Type": "image/jpeg"}, b"x" * 16)
+        fake_client = mock.Mock()
+        fake_client.timeout = 20
+        fake_client.snapshot = lambda timeout=None: (
+            {"Content-Type": "image/jpeg"},
+            b"x" * 16,
         )
+        handler.server = mock.Mock(suspend_nas_enabled=False)
+        handler.server.nas_lock = threading.Lock()
+        handler._require_session = lambda: fake_client
         handler.send_response = mock.Mock()
         handler.send_header = mock.Mock()
         handler.end_headers = mock.Mock()

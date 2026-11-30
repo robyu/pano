@@ -54,6 +54,8 @@ Useful options:
 - `--state-file` — explicit mirror file for this camera
 - `--backup-dir` — pre-write backup directory (default `amcrest-console/backups/`)
 - `--no-browser` — print the URL without opening a browser
+- `--no-nas-suspend` — do not temporarily disable `NAS[n].Enable` while loading
+  the motion mask snapshot (enabled by default)
 - `--log-level {DEBUG,INFO,WARNING,ERROR}` — protocol log verbosity (default `INFO`)
 - `--log-file PATH` — override the default per-camera log file
 
@@ -77,6 +79,20 @@ write (the IP2M-842 does), the console falls back to the camera's RPC2 web API
 (`configManager.setConfig` with the full MotionDetect table) and still verifies
 through CGI. The newer `MotionDetectWindow` model is displayed read-only and is
 never written directly.
+
+Before each snapshot load (initial display and **refresh snapshot**), the console
+reads every live `NAS[n].Enable`, caches the original values, and sets enabled
+slots to `false`. This avoids an enabled NAS/FTP upload stalling the snapshot.
+On the IP2M-842 the NAS write uses the camera's RPC2 full-table
+read-modify-write (the flat CGI NAS write is rejected); other fields, including
+the FTP password, are preserved. NAS RPC2 writes use a short per-call timeout
+and, after a timeout, re-read the table and only re-write if the change did not
+land. The snapshot request is limited to 30 seconds regardless of `--timeout`.
+The cached `NAS[n].Enable` values are restored afterwards, including when the
+snapshot fails or times out. A timeout is reported in the UI. If NAS cannot be
+disabled in time, the snapshot is skipped and the UI reports the suspend error
+rather than waiting for the browser abort. Use `--no-nas-suspend` to disable
+this behavior.
 
 The UI has two tabs. **Legacy mask** is the editable view above. The **Region
 masks** tab overlays all four `MotionDetectWindow` regions on the snapshot in
@@ -153,8 +169,8 @@ python3 console.py --ip 192.168.2.121 \
 
 Either `--config {read,write}` or `--firmware` is required with `--noui`; bare
 `--noui` is a usage error, as is `--config` or `--firmware` without `--noui`,
-or combining the two. `--port`, `--bind`, `--allow-host`, and `--no-browser`
-are rejected in this mode.
+or combining the two. `--port`, `--bind`, `--allow-host`, `--no-browser`, and
+`--no-nas-suspend` are rejected in this mode.
 
 - `--config read` — reads every allowlisted section and writes one JSON file
   (`<state-dir>/config-<ip>.json` by default, or `--config-file`). This export

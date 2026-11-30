@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -37,6 +38,9 @@ import state
 from camera import CameraClient, CameraError, redact_text, sanitize
 
 LOG = logging.getLogger("amcrest.configfile")
+
+NAS_SECTION = "NAS"
+NAS_VERIFY_RETRY_DELAY = 0.5
 
 NETWORK_SECTION = "Network"
 #: Sections the write path never touches: interactive-only.
@@ -249,6 +253,28 @@ def _dangerous_field(name: str, key: str) -> bool:
     return bool(spec and spec.get("dangerous"))
 
 
+def _field_mismatches(
+    name: str, expected: Dict[str, str], actual: Dict[str, str]
+) -> Dict[str, Dict[str, Optional[str]]]:
+    """Compare a written section against the camera, redacting secrets."""
+    mismatches: Dict[str, Dict[str, Optional[str]]] = {}
+    for key in sorted(set(expected) | set(actual)):
+        if expected.get(key) == actual.get(key):
+            continue
+        spec = schemas.field_spec(name, key)
+        if spec and spec.get("secret"):
+            mismatches[key] = {
+                "expected": "<redacted>",
+                "actual": "<redacted>",
+            }
+        else:
+            mismatches[key] = {
+                "expected": expected.get(key),
+                "actual": actual.get(key),
+            }
+    return mismatches
+
+
 def write_and_verify(
     client: CameraClient,
     name: str,
@@ -315,21 +341,27 @@ def write_and_verify(
             return result
         raise
 
-    actual = after["values"]
-    mismatches: Dict[str, Dict[str, Optional[str]]] = {}
-    for key in sorted(set(expected) | set(actual)):
-        if expected.get(key) != actual.get(key):
-            spec = schemas.field_spec(name, key)
-            if spec and spec.get("secret"):
-                mismatches[key] = {
-                    "expected": "<redacted>",
-                    "actual": "<redacted>",
-                }
-            else:
-                mismatches[key] = {
-                    "expected": expected.get(key),
-                    "actual": actual.get(key),
-                }
+    mismatches = _field_mismatches(name, expected, after["values"])
+    if mismatches and name == NAS_SECTION and NAS_VERIFY_RETRY_DELAY >= 0:
+        # The camera's CGI view can lag the RPC2 NAS write by a moment; re-read
+        # once before declaring the write failed.
+        log.info(
+            "config write verification mismatch name=%s; re-reading once in %.1fs",
+            name,
+            NAS_VERIFY_RETRY_DELAY,
+        )
+        if NAS_VERIFY_RETRY_DELAY > 0:
+            time.sleep(NAS_VERIFY_RETRY_DELAY)
+        try:
+            after = client.get_section(name)
+        except CameraError as error:
+            if network_danger:
+                result["disconnected"] = True
+                result["error"] = str(error)
+                result["values"] = expected
+                return result
+            raise
+        mismatches = _field_mismatches(name, expected, after["values"])
     if mismatches:
         log.error(
             "config write verification failed name=%s fields=%s",
@@ -337,11 +369,11 @@ def write_and_verify(
             sorted(mismatches),
         )
         result["mismatches"] = mismatches
-        result["values"] = actual
+        result["values"] = after["values"]
         return result
 
     result["verified"] = True
-    result["values"] = actual
+    result["values"] = after["values"]
     result["duplicates"] = list(after["duplicates"])
     return result
 

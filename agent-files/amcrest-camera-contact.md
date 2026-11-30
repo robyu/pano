@@ -1,5 +1,5 @@
 ---
-update: 2026-11-08 13:22 PST
+update: 2026-11-29 12:18 PST
 tags: amcrest-console, camera-contact
 ---
 
@@ -398,3 +398,20 @@ Findings:
 * Fixed while here: `camera._rpc_request` assumed RPC2 `params` was a dict, so any
   `system.multicall` response (a list) raised `AttributeError`. It now tolerates
   both.
+
+## Manual record / snapshot probe (2026-11-29 12:1x PST)
+
+Live RPC2 probes on cam-01 (192.168.2.121) and cam-03 (192.168.2.123); all
+config was restored.
+
+* `RecordMode=1` via `configManager.setConfig` starts manual record; `Mode=0`
+  restores automatic mode. Manual clips uploaded to FTP as `[F].dav` on both
+  cameras (cam-01 ~14 s; cam-03 ~6 s). Motion clips are tagged `[M]`.
+* `snapManager.snapshot` returns `result:false` for every tested param shape;
+  `snapManager.factory.instance` returns 405. No on-demand still upload.
+* `recordManager.getState` with `{"channel":0}` crashed cam-01's web/media
+  services (ports 80/554/37777 closed) for ~3.5 min; ICMP stayed up. Do not
+  call `recordManager.*` on the 842.
+* No on-demand still trigger found; camera stills remain motion/event-driven
+  (`VideoDetectSnapShot.FTP=true`). Console-side `snapshot.cgi` + FTP upload is
+  the deterministic one-shot alternative.

@@ -155,6 +155,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-browser", action="store_true", help="print the URL without opening a browser"
     )
     parser.add_argument(
+        "--no-nas-suspend",
+        action="store_true",
+        help=(
+            "do not temporarily disable NAS[n].Enable while loading the "
+            "motion mask snapshot"
+        ),
+    )
+    parser.add_argument(
         "--log-level",
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
         default="INFO",
@@ -302,6 +310,8 @@ def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> 
         parser.error("--allow-host has no effect with --noui")
     if args.no_browser:
         parser.error("--no-browser has no effect with --noui")
+    if args.no_nas_suspend:
+        parser.error("--no-nas-suspend has no effect with --noui")
     if args.config_file and args.config is None:
         parser.error("--config-file requires --config")
     if args.dry_run and args.config != "write" and args.set is None:
@@ -1114,6 +1124,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             state_path=state_path,
             allow_hosts=args.allow_host,
             backup_dir=backup_dir,
+            suspend_nas=not args.no_nas_suspend,
         )
     except OSError as error:
         print(

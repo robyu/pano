@@ -498,17 +498,47 @@ class WriteAndVerifyTests(unittest.TestCase):
     def test_secret_mismatch_is_redacted(self):
         client = FakeClient()
         client.ignore_writes = True
-        result = configfile.write_and_verify(
-            client,
-            "NAS",
-            {"NAS[0].Password": "newpass"},
-            dict(client.sections["NAS"]),
-        )
+        with mock.patch.object(configfile, "NAS_VERIFY_RETRY_DELAY", 0):
+            result = configfile.write_and_verify(
+                client,
+                "NAS",
+                {"NAS[0].Password": "newpass"},
+                dict(client.sections["NAS"]),
+            )
         self.assertFalse(result["verified"])
         self.assertEqual(
             result["mismatches"]["NAS[0].Password"],
             {"expected": "<redacted>", "actual": "<redacted>"},
         )
+
+    def test_nas_verification_rereads_once_after_a_stale_view(self):
+        client = FakeClient()
+        stale = dict(client.sections["NAS"])
+        real_get_section = client.get_section
+        calls = {"count": 0}
+
+        def get_section(name):
+            calls["count"] += 1
+            if name == "NAS" and calls["count"] == 1:
+                return {
+                    "name": name,
+                    "values": dict(stale),
+                    "duplicates": [],
+                    "raw": "",
+                    "revision": "rev",
+                }
+            return real_get_section(name)
+
+        client.get_section = get_section
+        with mock.patch.object(configfile, "NAS_VERIFY_RETRY_DELAY", 0):
+            result = configfile.write_and_verify(
+                client,
+                "NAS",
+                {"NAS[0].Enable": "false"},
+                dict(client.sections["NAS"]),
+            )
+        self.assertTrue(result["verified"])
+        self.assertEqual(calls["count"], 2)
 
     def test_no_mismatch_when_the_camera_accepts_a_secret(self):
         client = FakeClient()

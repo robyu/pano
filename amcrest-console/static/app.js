@@ -15,7 +15,13 @@
   var cameraName = document.getElementById("camera-name");
   var cameraInfo = document.getElementById("camera-info");
   var snapshot = document.getElementById("snapshot");
+  var snapshotWrap = document.querySelector(".snapshot-wrap");
   var status = document.getElementById("status");
+  var busy = document.getElementById("busy");
+  var busyText = document.getElementById("busy-text");
+  var refreshButton = document.getElementById("refresh");
+  var motionReload = document.getElementById("motion-refresh");
+  var loginSubmit = loginForm.querySelector("button[type='submit']");
 
   var viewMotion = document.getElementById("view-motion");
   var viewConfig = document.getElementById("view-config");
@@ -72,6 +78,14 @@
   var regionWindows = [];
   var regionHasCells = false;
 
+  var busyCount = 0;
+  var busyStarted = 0;
+  var busyTimer = null;
+  var busyMessage = "";
+  var snapshotLoading = false;
+  var snapshotUrl = null;
+  var nasRestorePoll = null;
+
   function api(path, options) {
     return fetch(BASE + path, options).then(function (response) {
       return response.json().catch(function () {
@@ -86,6 +100,45 @@
         return body;
       });
     });
+  }
+
+  function busyElapsed() {
+    if (!busyStarted) { return ""; }
+    var seconds = Math.floor((Date.now() - busyStarted) / 1000);
+    return seconds > 0 ? " " + seconds + "s" : "";
+  }
+
+  function renderBusy() {
+    var active = busyCount > 0;
+    busy.hidden = !active;
+    busyText.textContent = active ? busyMessage + busyElapsed() : "";
+    consoleView.setAttribute("aria-busy", String(active));
+    if (active && !busyTimer) {
+      busyTimer = window.setInterval(renderBusy, 1000);
+    } else if (!active && busyTimer) {
+      window.clearInterval(busyTimer);
+      busyTimer = null;
+    }
+  }
+
+  function beginBusy(message) {
+    busyCount += 1;
+    if (busyCount === 1) {
+      busyStarted = Date.now();
+    }
+    busyMessage = message || "Working\u2026";
+    renderBusy();
+  }
+
+  function endBusy() {
+    if (busyCount > 0) {
+      busyCount -= 1;
+    }
+    if (busyCount === 0) {
+      busyStarted = 0;
+      busyMessage = "";
+    }
+    renderBusy();
   }
 
   function showLogin() {
@@ -125,13 +178,127 @@
     });
   }
 
-  function refreshSnapshot() {
-    status.textContent = "";
-    snapshot.src = BASE + "api/snapshot?t=" + Date.now();
+  function finishSnapshot() {
+    if (!snapshotLoading) { return; }
+    snapshotLoading = false;
+    snapshotWrap.setAttribute("aria-busy", "false");
+    refreshButton.disabled = false;
+    endBusy();
   }
 
+  function captureNasEnableState() {
+    if (!configSection || configSection.name !== "NAS") { return null; }
+    var values = configSection.values || {};
+    var state = {};
+    Object.keys(values).forEach(function (key) {
+      if (/^NAS\[\d+\]\.Enable$/.test(key)) {
+        state[key] = String(values[key]);
+      }
+    });
+    return Object.keys(state).length ? state : null;
+  }
+
+  function nasEnableStateMatches(values, expected) {
+    for (var key in expected) {
+      if (String(values[key]) !== expected[key]) { return false; }
+    }
+    return true;
+  }
+
+  function scheduleNasRestorePoll(expected) {
+    if (!expected) { return; }
+    window.clearTimeout(nasRestorePoll);
+    function check(remaining) {
+      if (!configSection || configSection.name !== "NAS") { return; }
+      if (Object.keys(collectConfigChanges()).length) { return; }
+      api("api/config?name=NAS").then(function (data) {
+        var section = data.section || {};
+        var values = section.values || {};
+        if (nasEnableStateMatches(values, expected) || remaining <= 0) {
+          renderConfig(section, data.mirror);
+          return;
+        }
+        nasRestorePoll = window.setTimeout(function () {
+          check(remaining - 1);
+        }, 2000);
+      }).catch(function () {
+        if (remaining > 0) {
+          nasRestorePoll = window.setTimeout(function () {
+            check(remaining - 1);
+          }, 2000);
+        }
+      });
+    }
+    check(12);
+  }
+
+  function refreshSnapshot() {
+    if (snapshotLoading) { return; }
+    status.textContent = "";
+    snapshotLoading = true;
+    snapshotWrap.setAttribute("aria-busy", "true");
+    refreshButton.disabled = true;
+    beginBusy("Suspending NAS/FTP and loading motion mask\u2026");
+    var nasBefore = captureNasEnableState();
+    var controller = new AbortController();
+    var timer = window.setTimeout(function () { controller.abort(); }, 30000);
+    fetch(BASE + "api/snapshot?t=" + Date.now(), {
+      signal: controller.signal,
+      cache: "no-store",
+      credentials: "same-origin"
+    }).then(function (response) {
+      var suspended = parseInt(
+        response.headers.get("X-NAS-Suspended") || "0", 10
+      );
+      var suspendWarning = response.headers.get("X-NAS-Suspend-Warning");
+      if (!response.ok) {
+        return response.json().catch(function () {
+          return {};
+        }).then(function (body) {
+          var message = body.error || ("HTTP " + response.status);
+          if (body.nas_restore_error) {
+            message += " NAS restore warning: " + body.nas_restore_error;
+          }
+          var error = new Error(message);
+          error.status = response.status;
+          throw error;
+        });
+      }
+      return response.blob().then(function (blob) {
+        window.clearTimeout(timer);
+        var url = URL.createObjectURL(blob);
+        snapshot.src = url;
+        if (snapshotUrl) { URL.revokeObjectURL(snapshotUrl); }
+        snapshotUrl = url;
+        if (suspendWarning) {
+          status.textContent = "NAS suspend warning: " + suspendWarning;
+        } else if (suspended > 0) {
+          status.textContent =
+            "Snapshot loaded; NAS/FTP was temporarily disabled for this refresh.";
+        }
+        finishSnapshot();
+        scheduleNasRestorePoll(nasBefore);
+      });
+    }).catch(function (error) {
+      window.clearTimeout(timer);
+      if (error.name === "AbortError") {
+        status.textContent =
+          "Motion mask image did not load within 30 seconds.";
+      } else {
+        status.textContent = error.message || "Snapshot failed to load.";
+      }
+      finishSnapshot();
+      scheduleNasRestorePoll(nasBefore);
+    });
+  }
+
+  snapshot.addEventListener("load", finishSnapshot);
+
   snapshot.addEventListener("error", function () {
-    status.textContent = "Snapshot failed to load.";
+    if (snapshotLoading) {
+      status.textContent = "Snapshot failed to load.";
+    }
+    finishSnapshot();
   });
 
   function cloneRows(rows) {
@@ -373,6 +540,8 @@
 
   function loadMotion() {
     motionError.textContent = "";
+    motionReload.disabled = true;
+    beginBusy("Loading motion mask\u2026");
     api("api/motion").then(renderMotion).catch(function (error) {
       motionError.textContent = error.message;
       maskRows = null;
@@ -386,6 +555,9 @@
       regionStatus.textContent = "";
       regionError.textContent = error.message;
       syncOverlays();
+    }).then(function () {
+      motionReload.disabled = false;
+      endBusy();
     });
   }
 
@@ -438,7 +610,7 @@
   tabLegacy.addEventListener("keydown", onTabKey);
   tabRegions.addEventListener("keydown", onTabKey);
 
-  document.getElementById("motion-refresh").addEventListener("click", loadMotion);
+  motionReload.addEventListener("click", loadMotion);
 
   document.getElementById("mask-clear").addEventListener("click", function () {
     if (!maskRows || maskStale) { return; }
@@ -473,6 +645,7 @@
     }
     applyButton.disabled = true;
     motionError.textContent = "";
+    beginBusy("Applying mask and verifying\u2026");
     var justApplied = false;
     api("api/motion", {
       method: "PUT",
@@ -501,6 +674,7 @@
       }
       motionError.textContent = message;
     }).then(function () {
+      endBusy();
       updateStatus();
       if (justApplied) {
         motionStatus.textContent = "Applied and verified.";
@@ -538,6 +712,7 @@
   function loadConfigSections() {
     configStatus.textContent = "Loading configuration sections...";
     configError.textContent = "";
+    beginBusy("Loading configuration\u2026");
     api("api/config").then(function (data) {
       configSections = data.sections || [];
       configLoaded = true;
@@ -576,6 +751,8 @@
     }).catch(function (error) {
       configStatus.textContent = "";
       configError.textContent = error.message;
+    }).then(function () {
+      endBusy();
     });
   }
 
@@ -596,11 +773,14 @@
     configStatus.textContent = "Loading " + name + "...";
     configError.textContent = "";
     markActiveSection(name);
+    beginBusy("Loading " + name + "\u2026");
     api("api/config?name=" + encodeURIComponent(name)).then(function (data) {
       renderConfig(data.section, data.mirror);
     }).catch(function (error) {
       configStatus.textContent = "";
       configError.textContent = error.message;
+    }).then(function () {
+      endBusy();
     });
   }
 
@@ -799,7 +979,7 @@
 
   configForm.addEventListener("submit", function (event) {
     event.preventDefault();
-    if (!configSection || configStale) { return; }
+    if (!configSection || configStale || configApply.disabled) { return; }
     var changes = collectConfigChanges();
     if (!Object.keys(changes).length) { return; }
     if (!window.confirm(
@@ -822,6 +1002,7 @@
     }
     configApply.disabled = true;
     configError.textContent = "";
+    beginBusy("Applying configuration and verifying\u2026");
     api("api/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -862,13 +1043,17 @@
       }
       configError.textContent = message;
     }).then(function () {
+      endBusy();
       updateConfigDirty();
     });
   });
 
   loginForm.addEventListener("submit", function (event) {
     event.preventDefault();
+    if (loginSubmit.disabled) { return; }
     loginError.textContent = "";
+    loginSubmit.disabled = true;
+    beginBusy("Signing in\u2026");
     api("api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -880,10 +1065,13 @@
       showConsole();
     }).catch(function (error) {
       loginError.textContent = error.message;
+    }).then(function () {
+      loginSubmit.disabled = false;
+      endBusy();
     });
   });
 
-  document.getElementById("refresh").addEventListener("click", refreshSnapshot);
+  refreshButton.addEventListener("click", refreshSnapshot);
 
   document.getElementById("logout").addEventListener("click", function () {
     api("api/logout", { method: "POST" }).then(showLogin).catch(showLogin);
