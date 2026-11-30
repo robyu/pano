@@ -339,7 +339,12 @@ class ConsoleServer(ThreadingHTTPServer):
         stale: bool = False,
     ) -> Dict[str, Any]:
         return configfile.section_payload(
-            name, values, duplicates=duplicates, stale=stale
+            name,
+            values,
+            duplicates=duplicates,
+            stale=stale,
+            model=self.camera_config.get("model"),
+            ui=True,
         )
 
     def save_config_section(
@@ -1003,10 +1008,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 raise
             payload = dict(stored)
             payload["stale"] = True
-            if "fields" not in payload:
-                payload["fields"] = schemas.fields_for(
-                    name, payload.get("values") or {}
-                )
+            payload["fields"] = schemas.fields_for(
+                name,
+                payload.get("values") or {},
+                model=self.server.camera_config.get("model"),
+                ui=True,
+            )
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -1088,6 +1095,22 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST, {"error": "changes are required"}
             )
             return
+        model = self.server.camera_config.get("model")
+        hidden = sorted(
+            key
+            for key in changes
+            if not schemas.ui_field_visible(name, key, model, ui=True)
+        )
+        if hidden:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "field not editable on this camera: {}".format(
+                        ", ".join(hidden)
+                    )
+                },
+            )
+            return
         if body.get("confirm") is not True:
             self._send_json(
                 HTTPStatus.BAD_REQUEST, {"error": "confirmation required"}
@@ -1144,7 +1167,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             return
         try:
             normalized = cgi_config.diff_changes(
-                name, section["values"], changes
+                name, section["values"], changes, display=True
             )
         except cgi_config.ConfigError as error:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})

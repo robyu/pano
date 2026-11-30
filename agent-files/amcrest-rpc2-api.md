@@ -1,6 +1,6 @@
 ---
 title: Amcrest/Dahua RPC2 API (reverse-engineered)
-update: 2026-11-29 12:18 PST
+update: 2026-11-29 20:38 PST
 tags: amcrest, dahua, rpc2, api, motion-mask
 ---
 
@@ -200,6 +200,94 @@ down ports 80/554/37777; ICMP still answers. Recovery took ~3.5 min (recovered
 by 12:12 local). Do not call `recordManager.getState` or other
 `recordManager.*` methods on the 842. `recordManager.getCaps` is safe.
 
+### Snapshot interval (Camera / Snapshot) — verified 2026-11-29
+
+The built-in Camera ▸ Snapshot page's **Snapshot Frequency** field (shown as
+"interval" in some UI renderings) is **not** in the `Snap` or `MediaGlobal`
+tables. It is `Encode[0].SnapFormat[n].Video.FPS`, stored as frames per second:
+
+```text
+interval_seconds = 1 / Video.FPS
+```
+
+`SnapFormat` index `n` matches the Snapshot Type: `0` = General/regular,
+`1` = Trigger/motion, `2` = alarm. The camera UI
+(`js/encodeConfig.js`) writes only the selected index, and sends the full
+`Encode` and `MediaGlobal` tables together.
+
+The UI presets 1–7 s map to FPS `1`, `0.5`, `0.333333`, `0.25`, `0.2`,
+`0.166667`, `0.142857`. Custom intervals use fractional FPS (60 s →
+`0.016667`; 3600 s → `0.000278`). The 842 accepts and preserves these
+fractions; CGI reports six decimals.
+
+Verified live on cam-01 (192.168.2.121) with RPC2 full-table `Encode` writes:
+
+* `SnapFormat[0].Video.FPS` 1 → `0.2` read back as `0.200000`; indices 1–2
+  stayed `1`.
+* FPS `1/7` read back `0.142857`; FPS `1/3600` read back `0.000278`.
+* Original table restored exactly (FPS `1` on all three indices).
+
+The `Snap` table holds only `HolidayEnable` and `TimeSection`; `MediaGlobal`
+holds `SnapFormatAs` (`MainFormat` here) plus `LogEncode`/`LogRecord`/
+`OverWrite`/`PacketLength`/`PacketSize`/`PacketType`.
+
+Read with `configManager.getConfig("Encode")`; write with a full-table
+`configManager.setConfig("Encode", table)`.
+
+The flat CGI write is rejected: `configManager.cgi?action=setConfig&
+Encode[0].SnapFormat[0].Video.FPS=0.25` returned HTTP 200 with body `Error`,
+and the value stayed `1`. The camera's own Encode page also uses RPC2. On the
+842, write snapshot intervals (and preferably all `Encode` changes) through the
+RPC2 full-table path.
+
+Implemented in the console 2026-11-29: `schemas.py` presents the interval in
+seconds and converts to `Video.FPS`; `cgi_config.diff_changes(display=True)`
+handles browser/`--set` seconds; `camera.encode_writes_via_rpc()` routes Encode
+through the RPC2 full-table writer on the 842. Mirrors, backups, and
+`--config read/write` keep raw FPS.
+
+**Correction to the earlier "SnapFormat 1-3 inert" note:** that applies to
+`MainFormat`/`ExtraFormat` alternate saved profiles, not snapshots.
+`SnapFormat[0..2]` are the regular, motion, and alarm Snapshot Types and are
+all live; the built-in UI exposes them through one Snapshot Type selector and
+writes only the selected index's `Video.FPS`.
+
+### `MediaGlobal` and `Snap` table contents (cam-01, verified 2026-11-29)
+
+`configManager.getConfig("MediaGlobal")` returns a dict:
+
+```json
+{
+  "LogEncode": false,
+  "LogRecord": false,
+  "OverWrite": true,
+  "PacketLength": 8,
+  "PacketSize": 1024,
+  "PacketType": 0,
+  "SnapFormatAs": "MainFormat"
+}
+```
+
+`SnapFormatAs` is the SDK's main-vs-extra-stream snapshot source selector, not
+a `SnapFormat` profile index.
+
+`configManager.getConfig("Snap")` returns one row per video channel. On cam-01
+the row is schedule-only:
+
+```json
+{
+  "HolidayEnable": false,
+  "TimeSection": [
+    ["6 00:00:00-23:59:59", "0 00:00:00-23:59:59", "... four more ..."],
+    "... eight weekday rows total ..."
+  ]
+}
+```
+
+`TimeSection[weekday][0]` is the active period; mask `6` means bits 1+2, i.e.
+motion and alarm snapshots (bit 0, regular snapshots, is off). There is **no
+interval/frequency key** in `Snap`.
+
 ### Still images
 
 Camera-generated JPEGs are event-driven (`VideoDetectSnapShot.FTP=true`; motion
@@ -285,7 +373,8 @@ Differences / additions from our IP2M-842 firmware:
 
 * `amcrest-console/camera.py`: `rpc_default_password` (uppercase doubled MD5),
   `rpc_login`, `rpc_call`, `rpc_get_config`,
-  `rpc_set_config`, `set_motion_via_rpc`, `write_motion_mask`.
+  `rpc_set_config`, `set_motion_via_rpc`, `write_motion_mask`,
+  `encode_writes_via_rpc`.
 * `amcrest-console/server.py`: motion apply calls `write_motion_mask`, which
   uses CGI first and falls back to RPC2 when the CGI body contains `error`.
 * Tests mock both CGI and RPC2; they do not prove live camera behavior.

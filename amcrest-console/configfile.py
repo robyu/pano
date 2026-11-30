@@ -64,6 +64,8 @@ def section_payload(
     duplicates: Optional[List[str]] = None,
     stale: bool = False,
     include_secrets: bool = False,
+    model: Optional[str] = None,
+    ui: bool = False,
 ) -> Dict[str, Any]:
     """Build one section entry for a mirror, backup, or config file."""
     payload: Dict[str, Any] = {
@@ -73,7 +75,7 @@ def section_payload(
         "dangerous": name in schemas.DANGEROUS_SECTIONS,
         "confirm_text": schemas.CONFIRM_PHRASES.get(name),
         "values": dict(values) if include_secrets else sanitize(values),
-        "fields": schemas.fields_for(name, values),
+        "fields": schemas.fields_for(name, values, model=model, ui=ui),
         "redacted": []
         if include_secrets
         else schemas.redacted_keys(name, values),
@@ -259,7 +261,7 @@ def _field_mismatches(
     """Compare a written section against the camera, redacting secrets."""
     mismatches: Dict[str, Dict[str, Optional[str]]] = {}
     for key in sorted(set(expected) | set(actual)):
-        if expected.get(key) == actual.get(key):
+        if schemas.values_equal(name, key, expected.get(key), actual.get(key)):
             continue
         spec = schemas.field_spec(name, key)
         if spec and spec.get("secret"):

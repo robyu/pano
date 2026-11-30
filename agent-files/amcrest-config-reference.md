@@ -1,5 +1,5 @@
 ---
-update: 2026-11-08 11:30 PST
+update: 2026-11-29 21:49 PST
 tags: amcrest, cameras, console, configuration, ip2m-842, ip3m-943b
 ---
 
@@ -240,10 +240,23 @@ current system time, and "Sync PC" (`date_time_synchronize_PC`).
 
 ## 5. Encode
 
-Console: a group per profile — *Main format n*, *Extra format n*,
-*Snapshot format n* — with video and audio sub-fields. Not marked dangerous.
-Built-in UI: Setup ▸ Camera Setup ▸ **Video** (video fields) and **Audio**
-(audio fields) **[v]**.
+Console: a group per profile — *Main format n*, *Extra format n*, and one
+consolidated group per snapshot type (*Snapshot (regular)*, *Snapshot (motion
+detection)*, *Snapshot (alarm)*), except the live Extra profile 0, which the
+form labels **Sub stream (Extra format 0)**. Each group holds its video,
+audio, and snapshot-interval fields. Not marked dangerous. Built-in UI:
+Setup ▸ Camera Setup ▸ **Video** (video fields) and **Audio** (audio fields)
+**[v]**.
+
+The editable form trims extraneous fields; the raw JSON viewer, mirror, backups,
+and `--config read` stay complete. All `Audio.*` fields are hidden on every
+model (audio is inert fleet-wide), and on the IP2M-842 the alternate
+`MainFormat`/`ExtraFormat` profiles (index 1+) are hidden because only index 0
+is live. `SnapFormat[0..2]` are different: they are the regular, motion, and
+alarm Snapshot Types, not alternate saved profiles, and all three are live. The
+console shows **Image size** (`Video.resolution`), **Quality**
+(`Video.Quality`), and the **snapshot interval** (`Video.FPS`, presented as
+seconds). The server rejects `POST /api/config` writes to other hidden keys.
 
 Profile indices actually returned:
 
@@ -255,23 +268,32 @@ Profile indices actually returned:
 
 Main = the full-resolution stream (842: 1920x1080; 943B: 2304x1296). Extra = the
 sub-stream used by the mobile apps (842: 640x480; 943B: 640x480). Snap = the
-MJPEG snapshot stream pano's FTP captures rely on. Indices 1-3 are alternate
-saved profiles; only index 0 is live, so indices 1-3 are **inert** on both
-models.
+MJPEG snapshot stream pano's FTP captures rely on. `MainFormat`/`ExtraFormat`
+indices 1-3 are alternate saved profiles; only index 0 is live. `SnapFormat`
+indices `0..2` are Snapshot Types (regular, motion, alarm), not alternate
+profiles; all three are live.
+
+**Snapshot interval:** the built-in Camera ▸ Snapshot page's *Snapshot
+Frequency* field is `Encode[0].SnapFormat[n].Video.FPS`, with
+`interval_seconds = 1 / FPS`. `n` is the Snapshot Type (`0` regular, `1`
+motion, `2` alarm). Presets 1-7 s store FPS `1` down to `0.142857`; custom
+intervals are fractional FPS (60 s → `0.016667`, 3600 s → `0.000278`, both
+verified on the IP2M-842). It is not in `Snap` (schedule only) or
+`MediaGlobal`.
 
 ### Video fields
 
 | Item | Console | 842 | 943 | Built-in web UI | Meaning |
 |---|---|---|---|---|---|
 | `Encode[0].<fmt>[n].Video.resolution` | text, `WxH` pattern | ✔ | ✔ | `video_resolution0` (main) / `video_resolution1` (sub) / `video_snap_resolution` **[v]** | Frame size (e.g. `1920x1080`, `2304x1296`, `640x480`). |
-| `Encode[0].<fmt>[n].Video.FPS` | number 1-60 | ✔ | ✔ | `video_fps0` / `video_fps1` (Frame rate(FPS)) **[v]** | Frames per second. |
+| `Encode[0].<fmt>[n].Video.FPS` | number 1-60 (snap: fractional) | ✔ | ✔ | `video_fps0` / `video_fps1` (Frame rate(FPS)); snap uses `video_snapSpeed` / `video_snap_customTime` **[v]** | Frames per second. For `SnapFormat`, this is the snapshot cadence: `1 / interval_seconds`, so preset 5 s stores `0.2`. |
 | `Encode[0].<fmt>[n].Video.BitRate` | number 8-65536 (Kbps) | ✔ | ✔ | `video_bitrate0` / `video_bitrate1` (Bit Rate, with a recommended range in `video_bitrefer*`) **[v]** | Target bitrate. |
 | `Encode[0].<fmt>[n].Video.BitRateControl` | text | ✔ `CBR`/`VBR` | ✔ `VBR` | `video_bitctrl0` (Bit Rate Type: CBR/VBR) **[v]** | Constant vs variable bitrate. |
 | `Encode[0].<fmt>[n].Video.Compression` | text | ✔ `H.264`, `MJPG` (snap) | ✔ `H.264`, `MJPG` (snap) | `video_compression0` (Encode Mode) **[v]** | Codec. Snapshot profiles are MJPEG. |
 | `Encode[0].<fmt>[n].Video.Profile` | text | ✔ `Main`/`High` | ✔ `Main`/`High` | none directly — the 842's Encode Mode select folds `H.264`/`H.264B`/`H.264H` into Compression + Profile **[v]** | H.264 profile, written from the compression choice. |
 | `Encode[0].<fmt>[n].Video.GOP` | number 1-600 | ✔ | ✔ | `video_gop0` (I Frame Interval, 1-150 on the 943B) **[v]** | GOP length; the web UI labels it "frame interval". |
 | `Encode[0].<fmt>[n].Video.Quality` | number 1-6 | ✔ | ✔ | `video_quality0` (Quality) / `video_snap_imgQuality` **[v]** | Quality step (6 = best). Only meaningful under VBR. |
-| `Encode[0].<fmt>[n].VideoEnable` | bool | ✔ | ✔ | `video_subStream_enable` (sub-stream Enable); main stream is always on **[v]** | Turns the profile on. Index 0 is `true`; the rest are `false` → inert. |
+| `Encode[0].<fmt>[n].VideoEnable` | bool | ✔ | ✔ | `video_subStream_enable` (sub-stream Enable); main stream is always on **[v]** | Turns the profile on. Index 0 is `true`; the rest are `false` → inert. The Amcrest mobile app's live view requires the sub stream to be enabled — i.e. `Encode[0].ExtraFormat[0].VideoEnable=true`. With it `false`, live view in the app fails; main-stream RTSP and snapshots still work. |
 | `Encode[0].<fmt>[n].Video.Priority` | number 0-100000 | **NA** | ✔ `0` | none — not present in the 943B's encode page JS **[v]** | Stream priority. 943B only, console-only item. |
 | `Encode[0].<fmt>[n].Video.MaxBitrate` | number 8-65536 | **NA** | ✔ (cam-09 only) | none — not present in the 943B's encode page JS **[v]** | Bitrate ceiling for VBR. 943B only, and only cam-09's firmware reports it. Console-only. |
 | `Encode[0].<fmt>[n].Video.SVCTLayer` | ro number | **NA** | ✔ `1` | `video_svc0` on the 943B (`h.SVCTLayer` is written from it) **[v]** | SVC temporal layer count. 943B only, read-only in the console. |

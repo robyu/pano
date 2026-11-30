@@ -87,6 +87,20 @@ class MockCamera:
                 "Encode[0].MainFormat[0].Video.resolution": "1920x1080",
                 "Encode[0].MainFormat[0].Video.Width": "1920",
                 "Encode[0].MainFormat[0].Video.Height": "1080",
+                "Encode[0].MainFormat[0].VideoEnable": "true",
+                "Encode[0].MainFormat[0].Audio.Bitrate": "64",
+                "Encode[0].MainFormat[0].AudioEnable": "false",
+                "Encode[0].MainFormat[1].Video.FPS": "30",
+                "Encode[0].ExtraFormat[0].Video.FPS": "20",
+                "Encode[0].ExtraFormat[1].Video.FPS": "30",
+                "Encode[0].SnapFormat[0].Video.resolution": "1920x1080",
+                "Encode[0].SnapFormat[0].Video.Quality": "5",
+                "Encode[0].SnapFormat[0].Video.FPS": "1",
+                "Encode[0].SnapFormat[0].Video.Compression": "MJPG",
+                "Encode[0].SnapFormat[0].VideoEnable": "true",
+                "Encode[0].SnapFormat[1].Video.resolution": "1920x1080",
+                "Encode[0].SnapFormat[1].Video.FPS": "1",
+                "Encode[0].SnapFormat[2].Video.FPS": "1",
             },
             "AutoMaintain": {
                 "AutoMaintain.AutoRebootEnable": "true",
@@ -1128,6 +1142,114 @@ class ConfigTests(ServerTestCase):
         entry = saved["configuration"]["NTP"]
         self.assertEqual(entry["values"]["NTP.Address"], "clock.isc.org")
         self.assertEqual(entry["revision"], body["section"]["revision"])
+
+    def test_encode_form_hides_audio_and_alt_video_profiles_on_842(self):
+        status, body = self.get_config("Encode")
+        self.assertEqual(status, 200)
+        section = body["section"]
+        keys = [field["key"] for field in section["fields"]]
+        self.assertFalse(any("Audio" in key for key in keys))
+        self.assertIn("Encode[0].MainFormat[0].Video.FPS", keys)
+        self.assertIn("Encode[0].ExtraFormat[0].Video.FPS", keys)
+        self.assertNotIn("Encode[0].MainFormat[1].Video.FPS", keys)
+        self.assertNotIn("Encode[0].ExtraFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.resolution", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[2].Video.FPS", keys)
+        snapshot = sorted(key for key in keys if ".SnapFormat[0]." in key)
+        self.assertEqual(
+            snapshot,
+            [
+                "Encode[0].SnapFormat[0].Video.FPS",
+                "Encode[0].SnapFormat[0].Video.Quality",
+                "Encode[0].SnapFormat[0].Video.resolution",
+            ],
+        )
+        fps = [
+            field for field in section["fields"]
+            if field["key"] == "Encode[0].SnapFormat[0].Video.FPS"
+        ][0]
+        self.assertEqual(fps["label"], "Interval (seconds)")
+        self.assertEqual(fps["value"], "1")
+        # The raw viewer and mirror keep the hidden keys.
+        self.assertIn("Encode[0].MainFormat[1].Video.FPS", section["values"])
+        self.assertIn(
+            "Encode[0].MainFormat[0].Audio.Bitrate", section["values"]
+        )
+        self.assertIn(
+            "Encode[0].SnapFormat[0].Video.FPS", section["values"]
+        )
+        saved = state.load(self.state_path)
+        entry = saved["configuration"]["Encode"]
+        self.assertIn("Encode[0].MainFormat[1].Video.FPS", entry["values"])
+
+    def test_encode_form_keeps_alt_profiles_on_943(self):
+        self.server.camera_config["model"] = "IP3M-943B"
+        status, body = self.get_config("Encode")
+        self.assertEqual(status, 200)
+        keys = [field["key"] for field in body["section"]["fields"]]
+        self.assertIn("Encode[0].MainFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.resolution", keys)
+        snapshot = sorted(key for key in keys if ".SnapFormat[0]." in key)
+        self.assertEqual(
+            snapshot,
+            [
+                "Encode[0].SnapFormat[0].Video.FPS",
+                "Encode[0].SnapFormat[0].Video.Quality",
+                "Encode[0].SnapFormat[0].Video.resolution",
+            ],
+        )
+        self.assertFalse(any("Audio" in key for key in keys))
+
+    def test_config_apply_rejects_hidden_encode_field(self):
+        status, _headers, _body = self.post_config(
+            {
+                "name": "Encode",
+                "changes": {"Encode[0].MainFormat[1].Video.FPS": "25"},
+                "revision": "unused",
+                "confirm": True,
+            }
+        )
+        self.assertEqual(status, 400)
+
+    def test_config_apply_rejects_hidden_snapshot_field(self):
+        status, _headers, _body = self.post_config(
+            {
+                "name": "Encode",
+                "changes": {"Encode[0].SnapFormat[0].Video.GOP": "30"},
+                "revision": "unused",
+                "confirm": True,
+            }
+        )
+        self.assertEqual(status, 400)
+
+    def test_config_apply_snapshot_interval_uses_seconds(self):
+        key = "Encode[0].SnapFormat[1].Video.FPS"
+        _status, body = self.get_config("Encode")
+        client = self.server.get_session()["client"]
+
+        def fake_set_section_changes(name, changes):
+            self.mock.sections[name].update(changes)
+            return "OK (RPC2)"
+
+        client.set_section_changes = fake_set_section_changes
+        status, _headers, raw = self.post_config(
+            {
+                "name": "Encode",
+                "changes": {key: "5"},
+                "revision": body["section"]["revision"],
+                "confirm": True,
+            }
+        )
+        result = json.loads(raw)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.mock.sections["Encode"][key], "0.2")
+        self.assertEqual(result["section"]["values"][key], "0.2")
+        fps = [
+            field for field in result["section"]["fields"]
+            if field["key"] == key
+        ][0]
+        self.assertEqual(fps["value"], "5")
 
     def test_config_get_unknown_section_is_not_found(self):
         status, _body = self.get_config("FTP")

@@ -501,6 +501,65 @@ class SectionConfigTests(unittest.TestCase):
         self.assertEqual(table["eth0"]["MTU"], 1500)
         rpc_set.assert_called_once_with("Network", table)
 
+    def test_ip2m_encode_write_skips_cgi_and_uses_full_table(self):
+        client = camera.CameraClient(
+            "127.0.0.1",
+            80,
+            "admin",
+            "testpass",
+            timeout=2,
+            auth="basic",
+            model="amcrest-ip2m-842",
+        )
+        table = [
+            {
+                "SnapFormat": [
+                    {"Video": {"FPS": 1, "Quality": 5}},
+                    {"Video": {"FPS": 1, "Quality": 5}},
+                    {"Video": {"FPS": 1, "Quality": 5}},
+                ],
+                "MainFormat": [{"Video": {"FPS": 20}}],
+            }
+        ]
+        with mock.patch.object(client, "cgi_text") as cgi_text, mock.patch.object(
+            client, "rpc_get_config", return_value=table
+        ), mock.patch.object(client, "rpc_set_config") as rpc_set:
+            result = client.set_section_changes(
+                "Encode",
+                {"Encode[0].SnapFormat[1].Video.FPS": "0.2"},
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        cgi_text.assert_not_called()
+        self.assertEqual(table[0]["SnapFormat"][1]["Video"]["FPS"], 0.2)
+        self.assertEqual(table[0]["SnapFormat"][0]["Video"]["FPS"], 1)
+        self.assertEqual(table[0]["SnapFormat"][1]["Video"]["Quality"], 5)
+        self.assertEqual(table[0]["MainFormat"][0]["Video"]["FPS"], 20)
+        rpc_set.assert_called_once_with("Encode", table)
+
+    def test_other_models_keep_cgi_first_for_encode(self):
+        client = camera.CameraClient(
+            "127.0.0.1",
+            80,
+            "admin",
+            "testpass",
+            timeout=2,
+            auth="basic",
+            model="amcrest-ip3m-943",
+        )
+        with mock.patch.object(
+            client, "cgi_text", return_value="OK"
+        ) as cgi_text, mock.patch.object(client, "rpc_get_config") as rpc_get:
+            result = client.set_section_changes(
+                "Encode",
+                {"Encode[0].SnapFormat[0].Video.FPS": "0.2"},
+            )
+        self.assertEqual(result, "OK")
+        self.assertEqual(
+            cgi_text.call_args[0][1]["Encode[0].SnapFormat[0].Video.FPS"],
+            "0.2",
+        )
+        rpc_get.assert_not_called()
+
     def test_motion_settings_send_all_rows(self):
         client = self.client()
         values = {"MotionDetect[0].Enable": "true", "MotionDetect[0].Level": "3"}

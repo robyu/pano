@@ -765,7 +765,7 @@ def get_config_item(client: CameraClient, key: str) -> int:
             file=sys.stderr,
         )
         return EXIT_KEY
-    print(section["values"][key])
+    print(schemas.display_value(section_name, key, section["values"][key]))
     return EXIT_OK
 
 
@@ -810,7 +810,7 @@ def set_config_item(
         return EXIT_WRITE
     try:
         changes = cgi_config.diff_changes(
-            section_name, section["values"], {key: value}
+            section_name, section["values"], {key: value}, display=True
         )
     except cgi_config.ConfigError as error:
         print(str(error), file=sys.stderr)
@@ -833,8 +833,12 @@ def set_config_item(
 
     current = section["values"].get(key)
     wanted = changes[key]
+    display_current = schemas.display_value(section_name, key, current)
+    display_wanted = schemas.display_value(section_name, key, wanted)
     print("Camera: {}".format(meta.get("host")))
-    print("{}: {!r} -> {!r}".format(key, current, wanted))
+    print("{}: {!r} -> {!r}".format(key, display_current, display_wanted))
+    if display_current != current or display_wanted != wanted:
+        print("Raw value: {!r} -> {!r}".format(current, wanted))
     if dry_run:
         print("Dry run: no write was sent to the camera.")
         return EXIT_OK

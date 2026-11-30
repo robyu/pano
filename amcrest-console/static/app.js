@@ -826,6 +826,9 @@
         if (field.max !== null && field.max !== undefined) {
           input.max = String(field.max);
         }
+        if (field.step !== null && field.step !== undefined) {
+          input.step = String(field.step);
+        }
       } else if (field.type === "password") {
         input.type = "password";
         input.autocomplete = "new-password";

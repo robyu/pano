@@ -215,6 +215,162 @@ class FieldMetadataTests(unittest.TestCase):
         )
 
 
+class EncodeVisibilityTests(unittest.TestCase):
+    VALUES = {
+        "Encode[0].MainFormat[0].Video.FPS": "20",
+        "Encode[0].MainFormat[0].VideoEnable": "true",
+        "Encode[0].MainFormat[1].Video.FPS": "30",
+        "Encode[0].ExtraFormat[0].Video.FPS": "20",
+        "Encode[0].ExtraFormat[1].Video.FPS": "30",
+        "Encode[0].SnapFormat[0].Video.resolution": "1920x1080",
+        "Encode[0].SnapFormat[0].Video.Quality": "5",
+        "Encode[0].SnapFormat[0].Video.FPS": "1",
+        "Encode[0].SnapFormat[0].Video.GOP": "60",
+        "Encode[0].SnapFormat[0].Video.Compression": "MJPG",
+        "Encode[0].SnapFormat[0].VideoEnable": "true",
+        "Encode[0].SnapFormat[1].Video.resolution": "1920x1080",
+        "Encode[0].SnapFormat[1].Video.FPS": "1",
+        "Encode[0].SnapFormat[2].Video.FPS": "1",
+        "Encode[0].MainFormat[0].Audio.Bitrate": "64",
+        "Encode[0].MainFormat[0].AudioEnable": "false",
+    }
+
+    def keys(self, **kwargs):
+        return [
+            field["key"]
+            for field in schemas.fields_for("Encode", self.VALUES, **kwargs)
+        ]
+
+    def test_non_ui_keeps_every_field(self):
+        self.assertEqual(sorted(self.keys()), sorted(self.VALUES))
+
+    def test_ui_hides_audio_for_every_model(self):
+        keys = self.keys(model="IP3M-943B", ui=True)
+        self.assertFalse(any("Audio" in key for key in keys))
+        self.assertIn("Encode[0].MainFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.resolution", keys)
+
+    def test_842_ui_hides_alternate_video_profiles_but_not_snapshots(self):
+        keys = self.keys(model="amcrest-ip2m-842", ui=True)
+        self.assertIn("Encode[0].MainFormat[0].Video.FPS", keys)
+        self.assertIn("Encode[0].ExtraFormat[0].Video.FPS", keys)
+        self.assertNotIn("Encode[0].MainFormat[1].Video.FPS", keys)
+        self.assertNotIn("Encode[0].ExtraFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.resolution", keys)
+        self.assertIn("Encode[0].SnapFormat[1].Video.FPS", keys)
+        self.assertIn("Encode[0].SnapFormat[2].Video.FPS", keys)
+        self.assertFalse(any("Audio" in key for key in keys))
+
+    def test_ui_without_known_model_still_hides_audio(self):
+        keys = self.keys(ui=True)
+        self.assertFalse(any("Audio" in key for key in keys))
+        self.assertIn("Encode[0].MainFormat[1].Video.FPS", keys)
+
+    def test_snapshot_form_keeps_size_quality_and_interval(self):
+        keys = self.keys(model="IP3M-943B", ui=True)
+        snapshot = sorted(
+            key for key in keys if ".SnapFormat[0]." in key
+        )
+        self.assertEqual(
+            snapshot,
+            [
+                "Encode[0].SnapFormat[0].Video.FPS",
+                "Encode[0].SnapFormat[0].Video.Quality",
+                "Encode[0].SnapFormat[0].Video.resolution",
+            ],
+        )
+
+    def test_snapshot_interval_fields_use_seconds(self):
+        fields = {
+            field["key"]: field
+            for field in schemas.fields_for(
+                "Encode",
+                {
+                    "Encode[0].SnapFormat[0].Video.FPS": "0.2",
+                    "Encode[0].SnapFormat[1].Video.FPS": "0.142857",
+                    "Encode[0].SnapFormat[2].Video.FPS": "1",
+                },
+                model="amcrest-ip2m-842",
+                ui=True,
+            )
+        }
+        regular = fields["Encode[0].SnapFormat[0].Video.FPS"]
+        self.assertEqual(regular["label"], "Interval (seconds)")
+        self.assertEqual(regular["group"], "Snapshot (regular)")
+        self.assertEqual(regular["value"], "5")
+        self.assertEqual(regular["raw_value"], "0.2")
+        self.assertEqual(regular["min"], 1)
+        self.assertEqual(regular["max"], 3600)
+        self.assertEqual(regular["step"], 0.001)
+        self.assertEqual(regular["unit"], "seconds")
+        self.assertEqual(
+            fields["Encode[0].SnapFormat[1].Video.FPS"]["value"], "7"
+        )
+        self.assertEqual(
+            fields["Encode[0].SnapFormat[2].Video.FPS"]["value"], "1"
+        )
+
+
+class EncodeGroupLabelTests(unittest.TestCase):
+    def group(self, key):
+        return schemas.field_spec("Encode", key)["group"]
+
+    def test_extra_format_zero_is_sub_stream(self):
+        self.assertEqual(
+            self.group("Encode[0].ExtraFormat[0].Video.FPS"),
+            "Sub stream (Extra format 0)",
+        )
+        self.assertEqual(
+            self.group("Encode[0].ExtraFormat[0].VideoEnable"),
+            "Sub stream (Extra format 0)",
+        )
+
+    def test_other_profile_labels_unchanged(self):
+        self.assertEqual(
+            self.group("Encode[0].ExtraFormat[1].Video.FPS"),
+            "Extra format 1",
+        )
+        self.assertEqual(
+            self.group("Encode[0].MainFormat[0].Video.FPS"),
+            "Main format 0",
+        )
+        self.assertEqual(
+            self.group("Encode[0].SnapFormat[0].Video.resolution"),
+            "Snapshot (regular)",
+        )
+
+    def test_snapshot_resolution_is_labeled_image_size(self):
+        snapshot = schemas.field_spec(
+            "Encode", "Encode[0].SnapFormat[0].Video.resolution"
+        )
+        self.assertEqual(snapshot["label"], "Image size")
+        main = schemas.field_spec(
+            "Encode", "Encode[0].MainFormat[0].Video.resolution"
+        )
+        self.assertEqual(main["label"], "Resolution")
+
+    def test_snapshot_fields_share_one_group_per_type(self):
+        expected = {
+            0: "Snapshot (regular)",
+            1: "Snapshot (motion detection)",
+            2: "Snapshot (alarm)",
+        }
+        for index, group in expected.items():
+            for field in ("Video.FPS", "Video.Quality", "Video.resolution"):
+                key = "Encode[0].SnapFormat[{}].{}".format(index, field)
+                self.assertEqual(self.group(key), group, key)
+
+    def test_video_profile_groups_are_unchanged(self):
+        self.assertEqual(
+            self.group("Encode[0].MainFormat[0].Video.FPS"),
+            "Main format 0",
+        )
+        self.assertEqual(
+            self.group("Encode[0].ExtraFormat[1].Video.FPS"),
+            "Extra format 1",
+        )
+
+
 class NormalizeTests(unittest.TestCase):
     def spec(self, name, key):
         return schemas.field_spec(name, key)
@@ -233,6 +389,38 @@ class NormalizeTests(unittest.TestCase):
             schemas.normalize_value(spec, "7")
         with self.assertRaises(schemas.SchemaError):
             schemas.normalize_value(spec, "3.5")
+
+    def test_snapshot_interval_fractional_bounds(self):
+        spec = self.spec("Encode", "Encode[0].SnapFormat[0].Video.FPS")
+        self.assertEqual(schemas.normalize_value(spec, "0.2"), "0.2")
+        self.assertEqual(schemas.normalize_value(spec, "0.142857"), "0.142857")
+        self.assertEqual(schemas.normalize_value(spec, "0.000278"), "0.000278")
+        self.assertEqual(schemas.normalize_value(spec, "1"), "1")
+        for value in ("0", "-0.2", "1.1", "nan", "inf", "abc"):
+            with self.assertRaises(schemas.SchemaError):
+                schemas.normalize_value(spec, value)
+        main = self.spec("Encode", "Encode[0].MainFormat[0].Video.FPS")
+        with self.assertRaises(schemas.SchemaError):
+            schemas.normalize_value(main, "0.2")
+
+    def test_snapshot_interval_conversions(self):
+        self.assertEqual(schemas.interval_to_fps("1"), "1")
+        self.assertEqual(schemas.interval_to_fps("5"), "0.2")
+        self.assertEqual(schemas.interval_to_fps("7"), "0.142857")
+        self.assertEqual(schemas.interval_to_fps("60"), "0.016667")
+        self.assertEqual(schemas.interval_to_fps("3600"), "0.000278")
+        self.assertEqual(schemas.fps_to_interval("1"), "1")
+        self.assertEqual(schemas.fps_to_interval("0.2"), "5")
+        self.assertEqual(schemas.fps_to_interval("0.142857"), "7")
+        self.assertEqual(schemas.fps_to_interval("0.016667"), "60")
+        with self.assertRaises(schemas.SchemaError):
+            schemas.interval_to_fps("0")
+
+    def test_snapshot_interval_values_equal_numerically(self):
+        key = "Encode[0].SnapFormat[0].Video.FPS"
+        self.assertTrue(schemas.values_equal("Encode", key, "0.2", "0.200000"))
+        self.assertFalse(schemas.values_equal("Encode", key, "0.2", "0.25"))
+        self.assertFalse(schemas.values_equal("Encode", key, "0.2", None))
 
     def test_ip_and_format(self):
         spec = self.spec("Network", "Network.eth0.IPAddress")

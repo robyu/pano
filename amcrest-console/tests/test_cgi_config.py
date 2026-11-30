@@ -134,6 +134,43 @@ class DiffTests(unittest.TestCase):
         with self.assertRaises(cgi_config.ConfigError):
             cgi_config.diff_changes("System", LIVE, {})
 
+    def test_snapshot_interval_display_seconds(self):
+        live = {"Encode[0].SnapFormat[1].Video.FPS": "0.200000"}
+        key = "Encode[0].SnapFormat[1].Video.FPS"
+        self.assertEqual(
+            cgi_config.diff_changes(
+                "Encode", live, {key: "5"}, display=True
+            ),
+            {},
+        )
+        self.assertEqual(
+            cgi_config.diff_changes(
+                "Encode", live, {key: "3"}, display=True
+            ),
+            {key: "0.333333"},
+        )
+        self.assertEqual(
+            cgi_config.diff_changes("Encode", live, {key: "0.2"}),
+            {},
+        )
+
+    def test_snapshot_interval_display_rejects_bad_seconds(self):
+        live = {"Encode[0].SnapFormat[0].Video.FPS": "1"}
+        with self.assertRaises(cgi_config.ConfigError):
+            cgi_config.diff_changes(
+                "Encode",
+                live,
+                {"Encode[0].SnapFormat[0].Video.FPS": "0"},
+                display=True,
+            )
+        with self.assertRaises(cgi_config.ConfigError):
+            cgi_config.diff_changes(
+                "Encode",
+                live,
+                {"Encode[0].SnapFormat[0].Video.FPS": "3601"},
+                display=True,
+            )
+
     def test_apply_and_params(self):
         merged = cgi_config.apply_changes(
             "NTP", LIVE, {"NTP.Port": "124"}
@@ -177,6 +214,21 @@ class RpcTableTests(unittest.TestCase):
         table = [{"Address": "192.168.2.8", "Port": 21}]
         cgi_config.set_table_value(table, "NAS", "NAS[0].Port", "2121")
         self.assertEqual(table[0]["Port"], 2121)
+
+    def test_sets_fractional_snapshot_fps(self):
+        table = [
+            {"SnapFormat": [{"Video": {"FPS": 1}}]},
+        ]
+        cgi_config.set_table_value(
+            table,
+            "Encode",
+            "Encode[0].SnapFormat[0].Video.FPS",
+            "0.2",
+        )
+        self.assertEqual(table[0]["SnapFormat"][0]["Video"]["FPS"], 0.2)
+        self.assertIsInstance(
+            table[0]["SnapFormat"][0]["Video"]["FPS"], float
+        )
 
     def test_missing_path_is_rejected(self):
         with self.assertRaises(cgi_config.ConfigError):

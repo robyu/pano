@@ -29,6 +29,11 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * agent-files/amcrest-console-plan.md - implementation plan for the plugin-free
   console: CLI (`--camera-ip`), browser login screen, Basic/Digest proxy, layout,
   HTTP/security model, phases, tests, risks
+* agent-files/implement-snapshot-interval.md - implemented plan for the
+  Camera/Snapshot interval in the console: `Encode[0].SnapFormat[n].Video.FPS`
+  = 1/seconds (n = regular/motion/alarm), fractional FPS for custom intervals,
+  RPC2-only Encode writes on the 842, seconds in UI/CLI, raw FPS in
+  mirrors/backups, live verification and tests
 * agent-files/amcrest-config-reference.md - Configuration-tab reference for all
   config items (General/Network/NAS/NTP/Encode/AutoMaintain/MotionDetect):
   per-model IP2M-842 vs IP3M-943B applicability, NA/inert marking, console
@@ -50,7 +55,15 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * agent-files/amcrest-rpc2-api.md - reverse-engineered RPC2 JSON API: endpoints,
   login handshake (realm/random + doubled MD5), session/cookie, configManager
   getConfig/setConfig tables, CGI-vs-RPC2 behavior, verified NAS full-table
-  write path, 2026-11-29 manual-record / snapshot method probes, open questions
+  write path, 2026-11-29 manual-record / snapshot method probes, snapshot
+  interval = `Encode[0].SnapFormat[n].Video.FPS` (1/seconds; CGI rejected,
+  RPC2 full-table write), MediaGlobal/Snap table contents, open questions
+* agent-files/ip2m-842-api.md - comparison of the vendor AMCREST_CGI_SDK_API.pdf
+  (v1.51) against the console's actual IP2M-842 API use: implemented endpoints,
+  auth/transport, per-section key and range discrepancies, RPC2-required
+  operations (MotionDetect/NAS writes, firmware), the camera's own web-UI JS as
+  a cross-check (login/multicall, page write batches, mask model), and unused
+  SDK surface
 * agent-files/dahua-rpc-api-index.md - index of the third_party/dahua-rpc-api
   submodule: module-by-module contents, session/keepalive notes, cookie caveat
 * agent-files/amcrest-cameras-from-log.md - Amcrest cam config (TCP/IP, FTP, encode,

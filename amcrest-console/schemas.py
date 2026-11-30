@@ -12,6 +12,7 @@ Everything here is stdlib only and has no camera/network side effects.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -92,6 +93,25 @@ ENCODE_FORMATS = {
     "ExtraFormat": "Extra format",
     "SnapFormat": "Snapshot format",
 }
+SNAPSHOT_TYPE_LABELS = {
+    0: "regular",
+    1: "motion",
+    2: "alarm",
+}
+SNAPSHOT_GROUP_LABELS = {
+    0: "Snapshot (regular)",
+    1: "Snapshot (motion detection)",
+    2: "Snapshot (alarm)",
+}
+SNAPSHOT_INTERVAL_UNIT = "snapshot_interval"
+SNAPSHOT_INTERVAL_MIN_SECONDS = 1
+SNAPSHOT_INTERVAL_MAX_SECONDS = 3600
+SNAPSHOT_INTERVAL_FPS_MIN = 1.0 / SNAPSHOT_INTERVAL_MAX_SECONDS
+SNAPSHOT_INTERVAL_FPS_MAX = 1.0
+AUDIO_FIELD_RE = re.compile(r"\.Audio(?:\.|Enable$)")
+ENCODE_PROFILE_RE = re.compile(
+    r"^Encode\[\d+\]\.(MainFormat|ExtraFormat|SnapFormat)\[(\d+)\]"
+)
 
 
 class SchemaError(ValueError):
@@ -104,13 +124,16 @@ def _spec(
     writable: bool = True,
     secret: bool = False,
     choices: Optional[Iterable[str]] = None,
-    minimum: Optional[int] = None,
-    maximum: Optional[int] = None,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
     pattern: Optional[re.Pattern] = None,
     group: str = "",
     dangerous: bool = False,
     help_text: str = "",
     max_length: int = MAX_TEXT,
+    unit: str = "",
+    step: Optional[float] = None,
+    fractional: bool = False,
 ) -> Dict[str, Any]:
     return {
         "type": kind,
@@ -125,6 +148,9 @@ def _spec(
         "dangerous": bool(dangerous),
         "help": help_text,
         "max_length": max_length,
+        "unit": unit,
+        "step": step,
+        "fractional": bool(fractional),
     }
 
 
@@ -328,9 +354,36 @@ def _encode_spec(key: str) -> Dict[str, Any]:
         int(match.group(3)),
         match.group(4),
     )
-    group = "{} {}".format(ENCODE_FORMATS[fmt], index)
+    if fmt == "SnapFormat":
+        group = SNAPSHOT_GROUP_LABELS.get(
+            index, "Snapshot ({})".format(index)
+        )
+    elif fmt == "ExtraFormat" and index == 0:
+        group = "Sub stream (Extra format 0)"
+    else:
+        group = "{} {}".format(ENCODE_FORMATS[fmt], index)
     if channel:
         group = "Channel {} {}".format(channel, group)
+    if fmt == "SnapFormat" and field == "Video.FPS":
+        snapshot_type = SNAPSHOT_TYPE_LABELS.get(
+            index, "snapshot {}".format(index)
+        )
+        return _spec(
+            "number",
+            "Interval (seconds)",
+            minimum=SNAPSHOT_INTERVAL_FPS_MIN,
+            maximum=SNAPSHOT_INTERVAL_FPS_MAX,
+            group=group,
+            help_text=(
+                "Seconds between camera-generated snapshots for the {} "
+                "snapshot type; not the video I-frame interval.".format(
+                    snapshot_type
+                )
+            ),
+            unit=SNAPSHOT_INTERVAL_UNIT,
+            step=0.001,
+            fractional=True,
+        )
     writable = {
         "VideoEnable",
         "Video.resolution",
@@ -358,7 +411,7 @@ def _encode_spec(key: str) -> Dict[str, Any]:
     if field == "Video.resolution":
         return _spec(
             "text",
-            "Resolution",
+            "Image size" if fmt == "SnapFormat" else "Resolution",
             group=group,
             pattern=RESOLUTION_RE,
             help_text="Widthxheight, for example 1920x1080.",
@@ -515,7 +568,126 @@ def _natural_key(value: str) -> List[Any]:
     ]
 
 
-def fields_for(name: str, values: Dict[str, str]) -> List[Dict[str, Any]]:
+def is_ip2m_842(model: Optional[str]) -> bool:
+    return "ip2m-842" in str(model or "").lower()
+
+
+def _format_number(value: float) -> str:
+    text = "{:.6f}".format(value).rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def fps_to_interval(value: Any) -> str:
+    """Return the display interval in seconds for a raw FPS string."""
+    try:
+        fps = float(str(value).strip())
+    except (TypeError, ValueError):
+        return str(value)
+    if not math.isfinite(fps) or fps <= 0:
+        return str(value)
+    seconds = 1.0 / fps
+    rounded = round(seconds)
+    if abs(seconds - rounded) <= 0.01:
+        return str(rounded)
+    return _format_number(round(seconds, 3))
+
+
+def interval_to_fps(value: Any) -> str:
+    """Convert a display interval in seconds to raw FPS."""
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        raise SchemaError("expected a number of seconds, got {!r}".format(value))
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise SchemaError("snapshot interval must be greater than zero")
+    if (
+        seconds < SNAPSHOT_INTERVAL_MIN_SECONDS
+        or seconds > SNAPSHOT_INTERVAL_MAX_SECONDS
+    ):
+        raise SchemaError(
+            "snapshot interval must be between {} and {} seconds".format(
+                SNAPSHOT_INTERVAL_MIN_SECONDS,
+                SNAPSHOT_INTERVAL_MAX_SECONDS,
+            )
+        )
+    return _format_number(round(1.0 / seconds, 6))
+
+
+def display_to_raw(name: str, key: str, value: Any) -> Any:
+    spec = field_spec(name, key)
+    if spec and spec.get("unit") == SNAPSHOT_INTERVAL_UNIT:
+        return interval_to_fps(value)
+    return value
+
+
+def display_value(name: str, key: str, value: Any) -> Any:
+    if value is None or value == "":
+        return value
+    try:
+        spec = field_spec(name, key)
+    except SchemaError:
+        return value
+    if spec and spec.get("unit") == SNAPSHOT_INTERVAL_UNIT:
+        return fps_to_interval(value)
+    return value
+
+
+def values_equal(name: str, key: str, left: Any, right: Any) -> bool:
+    if left == right:
+        return True
+    if left is None or right is None or left == "" or right == "":
+        return False
+    try:
+        spec = field_spec(name, key)
+    except SchemaError:
+        return False
+    if spec and spec.get("unit") == SNAPSHOT_INTERVAL_UNIT:
+        try:
+            return math.isclose(
+                float(str(left)), float(str(right)), rel_tol=0.0, abs_tol=1e-9
+            )
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def ui_field_visible(
+    name: str, key: str, model: Optional[str] = None, ui: bool = True
+) -> bool:
+    """Whether ``key`` belongs in the editable console form.
+
+    The raw viewer, mirror, and backups stay complete; this only trims the
+    form. Audio fields are always hidden from the form (audio is inert on this
+    fleet). Snapshot types keep Image size, Quality, and the snapshot interval;
+    other snapshot encode keys stay raw-only. On the IP2M-842, alternate
+    `MainFormat`/`ExtraFormat` profiles (index 1+) are hidden because only
+    index 0 is live; all three `SnapFormat` indices are live snapshot types.
+    """
+    if not ui:
+        return True
+    if name != "Encode":
+        return True
+    if AUDIO_FIELD_RE.search(key):
+        return False
+    match = ENCODE_PROFILE_RE.match(key)
+    if not match:
+        return True
+    fmt, index = match.group(1), int(match.group(2))
+    if fmt == "SnapFormat":
+        field = key[match.end():].lstrip(".")
+        if field not in ("Video.resolution", "Video.Quality", "Video.FPS"):
+            return False
+    if is_ip2m_842(model) and index >= 1 and fmt != "SnapFormat":
+        return False
+    return True
+
+
+def fields_for(
+    name: str,
+    values: Dict[str, str],
+    model: Optional[str] = None,
+    ui: bool = False,
+) -> List[Dict[str, Any]]:
     if name not in SECTIONS:
         raise SchemaError("unknown configuration section: {}".format(name))
     fields: List[Dict[str, Any]] = []
@@ -523,26 +695,39 @@ def fields_for(name: str, values: Dict[str, str]) -> List[Dict[str, Any]]:
         spec = field_spec(name, key)
         if not spec or not spec["writable"]:
             continue
+        if not ui_field_visible(name, key, model, ui=ui):
+            continue
         value = values.get(key)
         secret = bool(spec["secret"])
         controller = dhcp_controller(name, key)
+        display = value
+        minimum = spec["min"]
+        maximum = spec["max"]
+        if spec.get("unit") == SNAPSHOT_INTERVAL_UNIT:
+            display = None if value in (None, "") else fps_to_interval(value)
+            minimum = SNAPSHOT_INTERVAL_MIN_SECONDS
+            maximum = SNAPSHOT_INTERVAL_MAX_SECONDS
         item = {
             "key": key,
             "label": spec["label"],
             "type": spec["type"],
             "group": spec["group"],
             "choices": spec["choices"],
-            "min": spec["min"],
-            "max": spec["max"],
+            "min": minimum,
+            "max": maximum,
+            "step": spec["step"],
             "dangerous": spec["dangerous"],
             "help": spec["help"],
             "secret": secret,
             "has_value": bool(value),
-            "value": None if secret else value,
+            "value": None if secret else display,
             "controlled_by": controller,
             "disabled": bool(controller)
             and field_disabled(name, key, values),
         }
+        if spec.get("unit") == SNAPSHOT_INTERVAL_UNIT:
+            item["unit"] = "seconds"
+            item["raw_value"] = value
         fields.append(item)
     return fields
 
@@ -610,6 +795,22 @@ def normalize_value(spec: Dict[str, Any], value: Any) -> Optional[str]:
     if kind == "boolean":
         return _normalize_bool(value)
     if kind == "number":
+        if spec.get("fractional"):
+            try:
+                number = float(str(value).strip())
+            except (TypeError, ValueError):
+                raise SchemaError("expected a number, got {!r}".format(value))
+            if not math.isfinite(number):
+                raise SchemaError("expected a finite number, got {!r}".format(value))
+            if spec["min"] is not None and number < spec["min"]:
+                raise SchemaError(
+                    "value must be at least {}".format(spec["min"])
+                )
+            if spec["max"] is not None and number > spec["max"]:
+                raise SchemaError(
+                    "value must be at most {}".format(spec["max"])
+                )
+            return _format_number(number)
         try:
             number = int(str(value).strip(), 10)
         except (TypeError, ValueError):

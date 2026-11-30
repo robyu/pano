@@ -32,9 +32,16 @@ def revision(values: Dict[str, str]) -> str:
 
 
 def diff_changes(
-    name: str, live: Dict[str, str], changes: Dict[str, Any]
+    name: str,
+    live: Dict[str, str],
+    changes: Dict[str, Any],
+    display: bool = False,
 ) -> Dict[str, str]:
-    """Validate changes against the live section and return changed keys."""
+    """Validate changes against the live section and return changed keys.
+
+    With ``display=True`` snapshot-interval values are interpreted as seconds
+    and converted to the raw ``Video.FPS`` value before comparison.
+    """
     if name not in schemas.SECTIONS:
         raise ConfigError("unknown configuration section: {}".format(name))
     if not isinstance(changes, dict):
@@ -49,12 +56,13 @@ def diff_changes(
         if key not in live:
             raise ConfigError("field is not present on the camera: {}".format(key))
         try:
-            value = schemas.normalize_value(spec, raw)
+            value = schemas.display_to_raw(name, key, raw) if display else raw
+            value = schemas.normalize_value(spec, value)
         except schemas.SchemaError as error:
             raise ConfigError("{}: {}".format(key, error))
         if value is None:
             continue
-        if value == live[key]:
+        if schemas.values_equal(name, key, value, live[key]):
             continue
         normalized[key] = value
     effective = dict(live)
@@ -113,6 +121,8 @@ def _rpc_value(name: str, key: str, value: str) -> Any:
     if spec["type"] == "boolean":
         return value == "true"
     if spec["type"] == "number":
+        if spec.get("fractional"):
+            return float(value)
         return int(value)
     return value
 

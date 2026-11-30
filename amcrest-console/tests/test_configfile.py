@@ -551,6 +551,34 @@ class WriteAndVerifyTests(unittest.TestCase):
         self.assertTrue(result["verified"])
         self.assertEqual(client.sections["NAS"]["NAS[0].Password"], "newpass")
 
+    def test_snapshot_interval_verification_is_numeric(self):
+        key = "Encode[0].SnapFormat[0].Video.FPS"
+        client = FakeClient()
+        client.sections["Encode"] = {key: "0.200000"}
+        client.ignore_writes = True
+        result = configfile.write_and_verify(
+            client,
+            "Encode",
+            {key: "0.2"},
+            {key: "0.200000"},
+        )
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["mismatches"], {})
+
+    def test_snapshot_interval_verification_reports_a_real_change(self):
+        key = "Encode[0].SnapFormat[0].Video.FPS"
+        client = FakeClient()
+        client.sections["Encode"] = {key: "0.25"}
+        client.ignore_writes = True
+        result = configfile.write_and_verify(
+            client,
+            "Encode",
+            {key: "0.2"},
+            {key: "0.25"},
+        )
+        self.assertFalse(result["verified"])
+        self.assertIn(key, result["mismatches"])
+
 
 class ApplyDocumentTests(unittest.TestCase):
     def test_matching_file_writes_nothing(self):

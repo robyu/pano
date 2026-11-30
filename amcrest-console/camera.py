@@ -636,6 +636,14 @@ class CameraClient:
                 "CGI section write skipped name=NAS; using RPC2 full-table write"
             )
             return self.set_nas_changes(changes)
+        if name == "Encode" and self.encode_writes_via_rpc():
+            # The IP2M-842 rejects the flat CGI Encode setConfig (at least for
+            # SnapFormat Video.FPS). Its own Encode page writes the complete
+            # table over RPC2, so skip the rejected CGI write.
+            self.log.info(
+                "CGI section write skipped name=Encode; using RPC2 full-table write"
+            )
+            return self.set_section_via_rpc(name, changes)
         params = cgi_config.params_for_cgi(changes)
         self.log.info(
             "CGI section write name=%s keys=%d changed=%s",
@@ -693,6 +701,16 @@ class CameraClient:
         can restart its web server after the rejected write. Its own storage UI
         writes the complete NAS table over RPC2, so use that path directly.
         Unknown models keep the existing CGI-first behavior.
+        """
+        model = (self.model or self._device_type or "").lower()
+        return "ip2m-842" in model
+
+    def encode_writes_via_rpc(self) -> bool:
+        """Return True when Encode writes must bypass CGI (IP2M-842).
+
+        The 842 rejects the flat CGI Encode ``setConfig`` with ``Error``; its
+        own Encode page writes the full table over RPC2. Unknown models keep
+        the existing CGI-first behavior.
         """
         model = (self.model or self._device_type or "").lower()
         return "ip2m-842" in model

@@ -128,6 +128,16 @@ only in the raw JSON. On the Network form, `IPAddress`, `SubnetMask`, and
 `DhcpEnable` is `true`; the server also rejects such writes unless the same
 request disables DHCP.
 
+The Encode form exposes the Camera / Snapshot interval for all three snapshot
+types (regular, motion, alarm) in **seconds**, grouped with each type's image
+size and quality as *Snapshot (regular)*, *Snapshot (motion detection)*, and
+*Snapshot (alarm)*. The camera stores the interval as
+`Encode[0].SnapFormat[n].Video.FPS = 1 / seconds`, so custom intervals are
+fractional FPS. The form converts seconds to raw FPS; the raw JSON viewer,
+mirror, backups, and `--config read/write` keep the raw FPS value. On the
+IP2M-842 the flat CGI Encode write is rejected, so the console uses the RPC2
+full-table read-modify-write for Encode as well.
+
 Apply re-reads the live section, checks the section revision, sends only changed
 keys, then re-reads and verifies every key. A stale revision returns 409; a
 verification mismatch returns 502 with expected/actual values and does not
@@ -183,6 +193,9 @@ or combining the two. `--port`, `--bind`, `--allow-host`, `--no-browser`, and
 - `--dry-run` (`write` only) — print the planned changes without writing.
 - `--include-secrets` (`read` only) — store real secret values (for example
   `NAS[0].Password`) instead of `<redacted>`. The file stays mode 0600.
+- `--get KEY` / `--set KEY=VALUE` — read or write one item without the browser.
+  Snapshot interval keys (`Encode[0].SnapFormat[n].Video.FPS`) are expressed in
+  seconds here too; `--config read/write` keeps their raw FPS values.
 
 Secrets are redacted unless `--include-secrets` is given. A redacted key is
 skipped by `--config write`, so the camera keeps its current password.

@@ -560,6 +560,15 @@ class SingleItemModeTests(LoggingTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(buffer.getvalue(), "ftppass\n")
 
+    def test_get_snapshot_interval_prints_seconds(self):
+        key = "Encode[0].SnapFormat[0].Video.FPS"
+        self.client.sections["Encode"][key] = "0.2"
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            rc, _server = self.run_console(["--noui", "--get", key])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buffer.getvalue(), "5\n")
+
     def test_get_unknown_key_exits_nine(self):
         for key in ("Bogus.Key", "NAS[0].NotOnThisFirmware"):
             rc, _server = self.run_console(["--noui", "--get", key])
@@ -608,6 +617,16 @@ class SingleItemModeTests(LoggingTestCase):
         self.assertFalse(
             self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
         )
+
+    def test_set_snapshot_interval_accepts_seconds(self):
+        key = "Encode[0].SnapFormat[0].Video.FPS"
+        self.client.sections["Encode"][key] = "1"
+        rc, _server = self.run_console(
+            ["--noui", "--set", key + "=5"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.client.writes, [("Encode", {key: "0.2"})])
+        self.assertEqual(self.client.sections["Encode"][key], "0.2")
 
     def test_set_accepts_values_containing_equals(self):
         rc, _server = self.run_console(
