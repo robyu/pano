@@ -89,12 +89,13 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 
 ## amcrest-console/
 * amcrest-console/README.md - run steps, LAN access, security model,
-  logging/diagnostics, motion-mask UI, Configuration tab/forms, backups and
-  Network warnings, tests
+  logging/diagnostics, motion-mask UI, Configuration tab/forms (including the
+  24x7 Storage schedule), backups and Network warnings, tests
 * amcrest-console/camera.py - shared stdlib CGI client: explicit Basic/Digest,
   request lock, throttle/backoff, identity cache, camera model auto-detection
   (`getDeviceType`), legacy mask codec helpers, RPC2 fallback with the
-  client-set DhWebClientSessionID cookie, redacted protocol logging
+  client-set DhWebClientSessionID cookie, redacted protocol logging, and the
+  Record/Snap storage-schedule derive and RPC2 full-table writer
 * amcrest-console/console.py - phase 1 CLI: `--ip`, optional `--model`
   override (auto-detected at login), LAN bind (`--bind`, `--allow-host`), root
   URL, reachability check, browser launch, `--state-dir`/`--state-file`/
@@ -110,10 +111,12 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   suspend/restore (30 s deadline), motion mask GET/PUT, config GET/POST, full
   backup download, state endpoint, API/protocol logging
 * amcrest-console/schemas.py - phase 3 allowlisted config sections, field
-  metadata, form groups, validation and secret flags
+  metadata, form groups, validation and secret flags, plus the synthetic
+  StorageSchedule section and its four 24x7 toggles
 * amcrest-console/configfile.py - phase 4b non-interactive config read/write:
   config-document IO, Network-section compare-and-abort guard, and the shared
-  section write/verify core used by `POST /api/config`
+  section write/verify core used by `POST /api/config`; preserves raw
+  `Record`/`Snap` tables in StorageSchedule backups
 * amcrest-console/credentials.py - phase 4b non-interactive credential lookup
   (`--pano-config` -> `$AMCREST_PASSWORD` -> tty prompt) shared with
   discover.py
@@ -136,7 +139,7 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   pano credential lookup, Basic/Digest auth, JPEG dimensions, full-row mask writes
 * amcrest-console/tests/test_camera.py - client tests: credential verify, identity
   caching/skip, backoff, request serialization, per-call timeouts, mask mirroring,
-  log redaction and truncation
+  log redaction and truncation, storage-schedule derive/write
 * amcrest-console/tests/test_server.py - server tests: Host/Origin rejection,
   single-session replacement, login/cookie, snapshot proxy with NAS
   suspend/restore on success/failure/timeout, logout, static serving, motion
@@ -149,7 +152,7 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
   `--log-file` override, parent creation, 0600, bind/allow-host,
   backup-dir forwarding, `--no-nas-suspend` forwarding, LAN URL listing
 * amcrest-console/tests/test_schemas.py - section/field metadata, secret and
-  dangerous flags, validation/normalization tests
+  dangerous flags, validation/normalization, StorageSchedule metadata/tests
  * amcrest-console/tests/test_cgi_config.py - canonical revisions, diff/RMW,
    rejection of non-writable/unknown fields, RPC2 table conversion tests
  * amcrest-console/tests/test_configfile.py - phase 4b config read/write,

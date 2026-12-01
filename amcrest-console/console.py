@@ -606,6 +606,8 @@ def batch_config_write(
                 values,
                 duplicates=result.get("duplicates"),
                 stale=not result["verified"],
+                raw_tables=result.get("raw_tables"),
+                raw_values=result.get("raw_values"),
             )
         )
         if result["changed"] and result["verified"]:
@@ -825,6 +827,8 @@ def set_config_item(
                     section_name,
                     section["values"],
                     duplicates=section["duplicates"],
+                    raw_tables=section.get("raw_tables"),
+                    raw_values=section.get("raw_values"),
                 )
             )
             save_mirror(state_path, meta, configuration)
@@ -887,6 +891,8 @@ def set_config_item(
                 result.get("values") or {},
                 duplicates=result.get("duplicates"),
                 stale=not result["verified"],
+                raw_tables=result.get("raw_tables"),
+                raw_values=result.get("raw_values"),
             )
         )
         save_mirror(

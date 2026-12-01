@@ -66,6 +66,8 @@ def section_payload(
     include_secrets: bool = False,
     model: Optional[str] = None,
     ui: bool = False,
+    raw_tables: Optional[Dict[str, Any]] = None,
+    raw_values: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build one section entry for a mirror, backup, or config file."""
     payload: Dict[str, Any] = {
@@ -83,6 +85,10 @@ def section_payload(
         "duplicates": list(duplicates or []),
         "warning": schemas.SECTION_WARNINGS.get(name),
     }
+    if raw_tables is not None:
+        payload["raw_tables"] = sanitize(raw_tables)
+    if raw_values is not None:
+        payload["raw_values"] = sanitize(raw_values)
     if stale:
         payload["stale"] = True
     return payload
@@ -106,6 +112,8 @@ def read_sections(
             section["values"],
             duplicates=section["duplicates"],
             include_secrets=include_secrets,
+            raw_tables=section.get("raw_tables"),
+            raw_values=section.get("raw_values"),
         )
     return sections, errors
 
@@ -372,11 +380,15 @@ def write_and_verify(
         )
         result["mismatches"] = mismatches
         result["values"] = after["values"]
+        result["raw_values"] = after.get("raw_values")
+        result["raw_tables"] = after.get("raw_tables")
         return result
 
     result["verified"] = True
     result["values"] = after["values"]
     result["duplicates"] = list(after["duplicates"])
+    result["raw_values"] = after.get("raw_values")
+    result["raw_tables"] = after.get("raw_tables")
     return result
 
 
@@ -456,6 +468,8 @@ def apply_document(
                     "backup": str(backup_path) if backup_path else None,
                     "values": live["values"],
                     "duplicates": list(live["duplicates"]),
+                    "raw_values": live.get("raw_values"),
+                    "raw_tables": live.get("raw_tables"),
                 }
             )
             continue

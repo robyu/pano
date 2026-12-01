@@ -1,7 +1,7 @@
 ---
 title: Amcrest/Dahua RPC2 API (reverse-engineered)
-update: 2026-11-29 20:38 PST
-tags: amcrest, dahua, rpc2, api, motion-mask
+update: 2026-11-29 22:08 PST
+tags: amcrest, dahua, rpc2, api, motion-mask, storage-schedule
 ---
 
 # Amcrest/Dahua RPC2 API
@@ -287,6 +287,36 @@ the row is schedule-only:
 `TimeSection[weekday][0]` is the active period; mask `6` means bits 1+2, i.e.
 motion and alarm snapshots (bit 0, regular snapshots, is off). There is **no
 interval/frequency key** in `Snap`.
+
+### Storage schedule: `Record` and `Snap` TimeSection (implemented 2026-11-29)
+
+The console's **Storage schedule** section reads `configManager.getConfig`
+for `Record` and `Snap`, derives four 24x7 toggles from period 0 of each day,
+and writes only the weekly `TimeSection` rows back through the RPC2 full-table
+path.
+
+* `Record`: expect a per-channel list with `TimeSection[0..6][0..5]` plus
+  other keys (`PreRecord`, `Redundancy`, ...); those other keys are preserved.
+* `Snap`: verified shape as above (`HolidayEnable` + `TimeSection`).
+* `TimeSection` leading value is a bitmask: `1` general/regular, `2` motion,
+  `4` alarm. The console writes `1·general + 2·motion` and therefore clears
+  the alarm bit.
+* Canonical week: period 0 is `00:00:00-23:59:59` for all seven days; periods
+  1-5 are `0 00:00:00-23:59:59`. The implementation accepts at least seven day
+  rows and preserves any extra rows unchanged (the Snap sample's prose says
+  "eight weekday rows").
+* Read semantics: a toggle is `true` only when period 0 of all seven days has
+  that bit. Periods 1-5 are ignored for the form; applying collapses them.
+* The Configuration tab's raw pane shows actual flattened camera keys from
+  `raw_values` (`Record[n].TimeSection[d][p]`, `Snap[n]...`, and the other
+  Record/Snap fields). The four `StorageSchedule.*` toggles are synthetic and
+  appear only in the form, diff, and revision.
+* Pre-write backups include the untouched `Record` and `Snap` tables under the
+  `StorageSchedule` section's `raw_tables` key.
+
+**Live verification pending:** the `Snap` table shape above is from cam-01.
+The `Record` table and the write behavior have not yet been probed live; do the
+Phase 0 read/write check before relying on this for production schedules.
 
 ### Still images
 

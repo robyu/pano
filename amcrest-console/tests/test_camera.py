@@ -840,5 +840,155 @@ class PerCallTimeoutTests(unittest.TestCase):
                 client.get("/cgi-bin/test", timeout=0.1)
 
 
+def schedule_table(mask, days=7, extra_rows=0):
+    active = "{} 00:00:00-23:59:59".format(mask)
+    inactive = "0 00:00:00-23:59:59"
+    row = [active] + [inactive] * 5
+    sections = [list(row) for _ in range(days)]
+    for _ in range(extra_rows):
+        sections.append(["7 06:00:00-12:00:00"])
+    return [{"TimeSection": sections}]
+
+
+class StorageScheduleTests(unittest.TestCase):
+    def client(self):
+        return camera.CameraClient(
+            "127.0.0.1", 80, "admin", "testpass", timeout=2, auth="basic"
+        )
+
+    def test_derive_toggles_from_period_zero(self):
+        values = camera.storage_schedule_values(
+            schedule_table(3), schedule_table(2)
+        )
+        self.assertEqual(values["StorageSchedule.Recording.General"], "true")
+        self.assertEqual(values["StorageSchedule.Recording.Motion"], "true")
+        self.assertEqual(values["StorageSchedule.Snapshot.General"], "false")
+        self.assertEqual(values["StorageSchedule.Snapshot.Motion"], "true")
+
+    def test_requires_all_days(self):
+        table = schedule_table(3)
+        table[0]["TimeSection"][2][0] = "1 00:00:00-23:59:59"
+        values = camera.storage_schedule_values(table, schedule_table(3))
+        self.assertEqual(values["StorageSchedule.Recording.Motion"], "false")
+
+    def test_build_canonical_time_section(self):
+        sections = camera.build_storage_time_section(3)
+        self.assertEqual(len(sections), 7)
+        self.assertEqual(sections[0][0], "3 00:00:00-23:59:59")
+        self.assertEqual(sections[0][1], "0 00:00:00-23:59:59")
+        self.assertEqual(len(sections[0]), 6)
+
+    def test_set_mask_preserves_extra_rows_and_fields(self):
+        table = schedule_table(3, extra_rows=1)
+        table[0]["PreRecord"] = True
+        camera.set_storage_schedule_mask(table, "Record", 1)
+        self.assertTrue(table[0]["PreRecord"])
+        self.assertEqual(table[0]["TimeSection"][0][0], "1 00:00:00-23:59:59")
+        self.assertEqual(
+            table[0]["TimeSection"][7][0], "7 06:00:00-12:00:00"
+        )
+
+    def test_rejects_missing_time_section(self):
+        with self.assertRaises(camera.CameraError):
+            camera.storage_schedule_values([{}], schedule_table(3))
+        with self.assertRaises(camera.CameraError):
+            camera.storage_schedule_values(
+                [{"TimeSection": [[], [], []]}], schedule_table(3)
+            )
+
+    def test_raw_values_are_actual_flat_camera_keys(self):
+        record = schedule_table(3)
+        record[0]["PreRecord"] = True
+        record[0]["Redundancy"] = False
+        snap = schedule_table(2)
+        snap[0]["HolidayEnable"] = False
+        values = camera.storage_schedule_raw_values(record, snap)
+        self.assertEqual(
+            values["Record[0].TimeSection[0][0]"],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            values["Snap[0].TimeSection[0][0]"],
+            "2 00:00:00-23:59:59",
+        )
+        self.assertTrue(values["Record[0].PreRecord"])
+        self.assertFalse(values["Record[0].Redundancy"])
+        self.assertFalse(values["Snap[0].HolidayEnable"])
+        self.assertFalse(
+            any(key.startswith("StorageSchedule.") for key in values)
+        )
+
+    def test_get_section_dispatches_to_rpc_tables(self):
+        client = self.client()
+        record = schedule_table(3)
+        snap = schedule_table(2)
+
+        def get_config(name, timeout=None):
+            return record if name == "Record" else snap
+
+        with mock.patch.object(
+            client, "rpc_get_config", side_effect=get_config
+        ):
+            section = client.get_section("StorageSchedule")
+        self.assertEqual(section["name"], "StorageSchedule")
+        self.assertEqual(
+            section["values"]["StorageSchedule.Recording.General"], "true"
+        )
+        self.assertEqual(set(section["raw_tables"]), {"Record", "Snap"})
+        self.assertEqual(
+            section["raw_values"]["Record[0].TimeSection[0][0]"],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertNotIn(
+            "StorageSchedule.Recording.General", section["raw_values"]
+        )
+        self.assertEqual(len(section["revision"]), 64)
+
+    def test_set_section_changes_updates_only_changed_table(self):
+        client = self.client()
+        record = schedule_table(3)
+        snap = schedule_table(3)
+
+        def get_config(name, timeout=None):
+            return record if name == "Record" else snap
+
+        with mock.patch.object(
+            client, "rpc_get_config", side_effect=get_config
+        ), mock.patch.object(client, "rpc_set_config") as rpc_set:
+            result = client.set_section_changes(
+                "StorageSchedule",
+                {"StorageSchedule.Recording.Motion": "false"},
+            )
+        self.assertEqual(result, "OK (RPC2)")
+        rpc_set.assert_called_once_with("Record", record)
+        self.assertEqual(record[0]["TimeSection"][0][0], "1 00:00:00-23:59:59")
+        self.assertEqual(snap[0]["TimeSection"][0][0], "3 00:00:00-23:59:59")
+
+    def test_set_section_changes_writes_both_tables(self):
+        client = self.client()
+        record = schedule_table(3)
+        snap = schedule_table(3)
+
+        def get_config(name, timeout=None):
+            return record if name == "Record" else snap
+
+        with mock.patch.object(
+            client, "rpc_get_config", side_effect=get_config
+        ), mock.patch.object(client, "rpc_set_config") as rpc_set:
+            client.set_section_changes(
+                "StorageSchedule",
+                {
+                    "StorageSchedule.Recording.General": "false",
+                    "StorageSchedule.Snapshot.Motion": "false",
+                },
+            )
+        self.assertEqual(
+            [call.args[0] for call in rpc_set.call_args_list],
+            ["Record", "Snap"],
+        )
+        self.assertEqual(record[0]["TimeSection"][0][0], "2 00:00:00-23:59:59")
+        self.assertEqual(snap[0]["TimeSection"][0][0], "1 00:00:00-23:59:59")
+
+
 if __name__ == "__main__":
     unittest.main()

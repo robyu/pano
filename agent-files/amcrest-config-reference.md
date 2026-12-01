@@ -1,6 +1,6 @@
 ---
-update: 2026-11-29 21:49 PST
-tags: amcrest, cameras, console, configuration, ip2m-842, ip3m-943b
+update: 2026-11-29 22:08 PST
+tags: amcrest, cameras, console, configuration, ip2m-842, ip3m-943b, storage-schedule
 ---
 
 # amcrest-console configuration reference
@@ -215,6 +215,32 @@ Also on the storage page, with no console item: `rs_tab_ftp_emergency`
 records as unchecked), `rs_tab_ftp_sync` (Syn Data), the Local Storage tab (SD
 card — "No SD Card" on these units), and the Record/Capture-Picture path tabs
 (`rs_tab_path_video`, `rs_tab_path_snap`).
+
+## 3a. Storage schedule — dangerous
+
+Console: **Storage schedule**, four 24x7 toggles (recording general, recording
+motion, snapshot general, snapshot motion), marked **dangerous**
+(`APPLY STORAGE SCHEDULE`, backup before write). This is the Storage ▸ Schedule
+(Timetable) tables, not the FTP trigger flags in `RecordStoragePoint`.
+
+| Item | Console | Table / key | Meaning |
+|---|---|---|---|
+| Recording general | bool (24x7) | `Record[0].TimeSection[day][0]` bit `1` | Regular/timed recording, all days and hours. |
+| Recording motion | bool (24x7) | `Record[0].TimeSection[day][0]` bit `2` | Motion-triggered recording, all days and hours. |
+| Snapshot general | bool (24x7) | `Snap[0].TimeSection[day][0]` bit `1` | Regular/timed snapshots, all days and hours. |
+| Snapshot motion | bool (24x7) | `Snap[0].TimeSection[day][0]` bit `2` | Motion-triggered snapshots, all days and hours. |
+
+Each `TimeSection` value is `"<mask> HH:MM:SS-HH:MM:SS"`, where the mask is
+`1` general, `2` motion, `4` alarm. The console reads period 0 of all seven
+days, requires the bit on every day for a `true`, and writes a canonical week:
+period 0 `00:00:00-23:59:59`, periods 1-5 cleared. Any existing per-day or
+per-hour blocks are therefore collapsed. Both tables are written with the RPC2
+full-table read-modify-write; other keys and channels are preserved. The alarm
+bit is not preserved. The raw configuration pane shows the flattened actual
+camera keys (`raw_values`: `Record[n].TimeSection[d][p]`, `Snap[n]...`, and
+other Record/Snap fields), not the four synthetic `StorageSchedule.*` toggles.
+Pre-write backups keep the original tables in the section's `raw_tables`
+object.
 
 ## 4. NTP
 

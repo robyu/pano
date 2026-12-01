@@ -794,6 +794,13 @@
     return parts.join(" \u00b7 ");
   }
 
+  function rawConfigValues(section) {
+    if (!section) { return {}; }
+    if (section.raw_values) { return section.raw_values; }
+    if (section.name === "StorageSchedule") { return {}; }
+    return section.values || {};
+  }
+
   function createConfigInput(field) {
     var input;
     if (field.type === "boolean" || field.type === "select") {
@@ -880,7 +887,9 @@
     configWarning.textContent = section.warning || "";
     configStatus.textContent = configStale ? "stale mirror (read-only)" : "";
     configMeta.textContent = formatMirror(mirror);
-    configRaw.textContent = JSON.stringify(section.values || {}, null, 2);
+    configRaw.textContent = JSON.stringify(
+      rawConfigValues(section), null, 2
+    );
     while (configForm.firstChild) {
       configForm.removeChild(configForm.firstChild);
     }

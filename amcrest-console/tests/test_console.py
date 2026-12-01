@@ -365,6 +365,12 @@ class BatchModeTests(LoggingTestCase):
         self.assertEqual(
             sorted(doc["sections"]), sorted(test_configfile.base_sections())
         )
+        self.assertEqual(
+            doc["sections"]["StorageSchedule"]["raw_values"][
+                "Record[0].TimeSection[0][0]"
+            ],
+            "3 00:00:00-23:59:59",
+        )
 
     def test_read_redacts_secrets_by_default(self):
         self.run_console(["--noui", "--config", "read"])
@@ -478,6 +484,33 @@ class BatchModeTests(LoggingTestCase):
             "time.example",
         )
 
+    def test_write_refreshes_storage_schedule_raw_values(self):
+        sections = test_configfile.base_sections()
+        sections["StorageSchedule"][
+            "StorageSchedule.Recording.Motion"
+        ] = "false"
+        path = self.write_document(sections)
+        rc, _server = self.run_console(
+            ["--noui", "--config", "write", "--config-file", str(path)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.client.writes,
+            [(
+                "StorageSchedule",
+                {"StorageSchedule.Recording.Motion": "false"},
+            )],
+        )
+        mirror = json.loads(
+            (self.state_dir / "192.168.2.10.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            mirror["configuration"]["StorageSchedule"]["raw_values"][
+                "Record[0].TimeSection[0][0]"
+            ],
+            "3 00:00:00-23:59:59",
+        )
+
     def test_write_is_a_noop_when_the_camera_matches(self):
         path = self.write_document()
         rc, _server = self.run_console(
@@ -574,6 +607,19 @@ class SingleItemModeTests(LoggingTestCase):
             rc, _server = self.run_console(["--noui", "--get", key])
             self.assertEqual(rc, 9)
 
+    def test_get_storage_schedule_toggle(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            rc, _server = self.run_console(
+                [
+                    "--noui",
+                    "--get",
+                    "StorageSchedule.Recording.General",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(buffer.getvalue(), "true\n")
+
     def test_get_requires_noui(self):
         with self.assertRaises(SystemExit) as caught:
             console.main(self.base_argv(["--get", "NAS[0].Address"]))
@@ -627,6 +673,17 @@ class SingleItemModeTests(LoggingTestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self.client.writes, [("Encode", {key: "0.2"})])
         self.assertEqual(self.client.sections["Encode"][key], "0.2")
+
+    def test_set_storage_schedule_toggle_and_backs_up(self):
+        key = "StorageSchedule.Recording.Motion"
+        rc, _server = self.run_console(
+            ["--noui", "--set", key + "=false"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.client.writes, [("StorageSchedule", {key: "false"})])
+        self.assertEqual(self.client.sections["StorageSchedule"][key], "false")
+        backups = list(self.backup_dir.glob("192.168.2.10-*.json"))
+        self.assertEqual(len(backups), 1)
 
     def test_set_accepts_values_containing_equals(self):
         rc, _server = self.run_console(

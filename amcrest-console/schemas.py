@@ -16,7 +16,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-SECTIONS = (
+CAMERA_SECTIONS = (
     "General",
     "Network",
     "NAS",
@@ -25,6 +25,8 @@ SECTIONS = (
     "AutoMaintain",
     "MotionDetect",
 )
+SYNTHETIC_SECTIONS = ("StorageSchedule",)
+SECTIONS = CAMERA_SECTIONS + SYNTHETIC_SECTIONS
 
 SECTION_TITLES = {
     "General": "General",
@@ -34,13 +36,15 @@ SECTION_TITLES = {
     "Encode": "Encode",
     "AutoMaintain": "Auto maintain",
     "MotionDetect": "Motion detect",
+    "StorageSchedule": "Storage schedule",
 }
 
-DANGEROUS_SECTIONS = {"General", "Network", "NAS"}
+DANGEROUS_SECTIONS = {"General", "Network", "NAS", "StorageSchedule"}
 CONFIRM_PHRASES = {
     "General": "APPLY GENERAL",
     "Network": "APPLY NETWORK",
     "NAS": "APPLY NAS",
+    "StorageSchedule": "APPLY STORAGE SCHEDULE",
 }
 SECTION_WARNINGS = {
     "General": (
@@ -61,6 +65,14 @@ SECTION_WARNINGS = {
     "MotionDetect": (
         "The mask grid stays in the Legacy mask tab. This form changes only "
         "the camera-wide motion Enable and Level values."
+    ),
+    "StorageSchedule": (
+        "This control collapses the camera's weekly Storage schedule to one "
+        "24x7 block: period 0 is set to 00:00:00-23:59:59 for every day and "
+        "periods 1-5 are cleared. Existing per-day or per-hour blocks are "
+        "discarded. Recording and snapshot schedules are written separately "
+        "through the camera's RPC2 full-table API. A backup is written before "
+        "the write; it includes the original Record and Snap tables."
     ),
 }
 
@@ -112,6 +124,38 @@ AUDIO_FIELD_RE = re.compile(r"\.Audio(?:\.|Enable$)")
 ENCODE_PROFILE_RE = re.compile(
     r"^Encode\[\d+\]\.(MainFormat|ExtraFormat|SnapFormat)\[(\d+)\]"
 )
+
+STORAGE_SCHEDULE_RECORD = "Record"
+STORAGE_SCHEDULE_SNAP = "Snap"
+STORAGE_SCHEDULE_DAYS = 7
+STORAGE_SCHEDULE_PERIODS = 6
+STORAGE_SCHEDULE_BIT_GENERAL = 1
+STORAGE_SCHEDULE_BIT_MOTION = 2
+STORAGE_SCHEDULE_BIT_ALARM = 4
+STORAGE_SCHEDULE_START = "00:00:00"
+STORAGE_SCHEDULE_END = "23:59:59"
+STORAGE_SCHEDULE_FIELDS = {
+    "StorageSchedule.Recording.General": {
+        "label": "Recording - general (24x7)",
+        "group": "Recording schedule",
+        "help": "Regular/timed recording, set to every day, all day.",
+    },
+    "StorageSchedule.Recording.Motion": {
+        "label": "Recording - motion (24x7)",
+        "group": "Recording schedule",
+        "help": "Motion-triggered recording, set to every day, all day.",
+    },
+    "StorageSchedule.Snapshot.General": {
+        "label": "Snapshot - general (24x7)",
+        "group": "Snapshot schedule",
+        "help": "Regular/timed snapshots, set to every day, all day.",
+    },
+    "StorageSchedule.Snapshot.Motion": {
+        "label": "Snapshot - motion (24x7)",
+        "group": "Snapshot schedule",
+        "help": "Motion-triggered snapshots, set to every day, all day.",
+    },
+}
 
 
 class SchemaError(ValueError):
@@ -168,7 +212,7 @@ def dhcp_controller(name: str, key: str) -> Optional[str]:
     return "Network.{}.DhcpEnable".format(match.group(1))
 
 
-def _truthy(value: Any) -> bool:
+def truthy(value: Any) -> bool:
     return str(value if value is not None else "").strip().lower() in (
         "true",
         "1",
@@ -184,7 +228,7 @@ def field_disabled(
     controller = dhcp_controller(name, key)
     if not controller:
         return False
-    return _truthy((values or {}).get(controller))
+    return truthy((values or {}).get(controller))
 
 
 def _network_spec(key: str) -> Dict[str, Any]:
@@ -541,6 +585,18 @@ def _motion_spec(key: str) -> Dict[str, Any]:
     return _readonly("Read-only motion field", "Motion")
 
 
+def _storage_schedule_spec(key: str) -> Dict[str, Any]:
+    field = STORAGE_SCHEDULE_FIELDS.get(key)
+    if field is None:
+        return _readonly("Read-only storage schedule field", "Storage schedule")
+    return _spec(
+        "boolean",
+        field["label"],
+        group=field["group"],
+        help_text=field["help"],
+    )
+
+
 def field_spec(name: str, key: str) -> Optional[Dict[str, Any]]:
     if name not in SECTIONS:
         raise SchemaError("unknown configuration section: {}".format(name))
@@ -558,6 +614,8 @@ def field_spec(name: str, key: str) -> Optional[Dict[str, Any]]:
         return _encode_spec(key)
     if name == "MotionDetect":
         return _motion_spec(key)
+    if name == "StorageSchedule":
+        return _storage_schedule_spec(key)
     return None
 
 

@@ -70,6 +70,12 @@ def base_sections() -> dict:
             "AutoMaintain.AutoRebootMinute": "20",
         },
         "MotionDetect": motion,
+        "StorageSchedule": {
+            "StorageSchedule.Recording.General": "true",
+            "StorageSchedule.Recording.Motion": "true",
+            "StorageSchedule.Snapshot.General": "false",
+            "StorageSchedule.Snapshot.Motion": "true",
+        },
     }
 
 
@@ -89,13 +95,25 @@ class FakeClient:
         if name in self.failing_reads:
             raise CameraError("camera refused {}".format(name))
         values = dict(self.sections.get(name, {}))
-        return {
+        section = {
             "name": name,
             "values": values,
             "duplicates": [],
             "raw": "",
             "revision": "rev",
         }
+        if name == "StorageSchedule":
+            section["raw_values"] = {
+                "Record[0].TimeSection[0][0]": "3 00:00:00-23:59:59",
+                "Snap[0].TimeSection[0][0]": "2 00:00:00-23:59:59",
+            }
+            section["raw_tables"] = {
+                "Record": [
+                    {"TimeSection": [["3 00:00:00-23:59:59"]]}
+                ],
+                "Snap": [{"TimeSection": [["2 00:00:00-23:59:59"]]}],
+            }
+        return section
 
     def set_section_changes(self, name, changes):
         self.writes.append((name, dict(changes)))
@@ -170,6 +188,29 @@ class SectionPayloadTests(unittest.TestCase):
         self.assertEqual(configfile.configuration_key("MotionDetect"), "MotionDetectConfig")
         self.assertEqual(configfile.configuration_key("Network"), "Network")
 
+    def test_raw_tables_are_included_and_sanitized(self):
+        payload = configfile.section_payload(
+            "StorageSchedule",
+            base_sections()["StorageSchedule"],
+            raw_tables={
+                "Record": [{"TimeSection": [["1 00:00:00-23:59:59"]]}],
+                "Snap": [{"TimeSection": [["2 00:00:00-23:59:59"]]}],
+            },
+            raw_values={
+                "Record[0].TimeSection[0][0]": "1 00:00:00-23:59:59",
+                "Snap[0].TimeSection[0][0]": "2 00:00:00-23:59:59",
+            },
+        )
+        self.assertEqual(
+            payload["raw_tables"]["Record"][0]["TimeSection"][0][0],
+            "1 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            payload["raw_values"]["Record[0].TimeSection[0][0]"],
+            "1 00:00:00-23:59:59",
+        )
+        self.assertIn("fields", payload)
+
 
 class ReadTests(unittest.TestCase):
     def test_read_sections_covers_every_allowlisted_section(self):
@@ -177,6 +218,39 @@ class ReadTests(unittest.TestCase):
         sections, errors = configfile.read_sections(client)
         self.assertEqual(errors, [])
         self.assertEqual(sorted(sections), sorted(schemas.SECTIONS))
+
+    def test_read_sections_keeps_storage_schedule_raw_tables(self):
+        client = FakeClient()
+        original = client.get_section
+
+        def get_section(name):
+            section = original(name)
+            if name == "StorageSchedule":
+                section["raw_tables"] = {
+                    "Record": [{"TimeSection": [["3 00:00:00-23:59:59"]]}],
+                    "Snap": [{"TimeSection": [["2 00:00:00-23:59:59"]]}],
+                }
+                section["raw_values"] = {
+                    "Record[0].TimeSection[0][0]": "3 00:00:00-23:59:59",
+                    "Snap[0].TimeSection[0][0]": "2 00:00:00-23:59:59",
+                }
+            return section
+
+        with mock.patch.object(client, "get_section", side_effect=get_section):
+            sections, _errors = configfile.read_sections(client)
+        self.assertIn("raw_tables", sections["StorageSchedule"])
+        self.assertEqual(
+            sections["StorageSchedule"]["raw_tables"]["Record"][0][
+                "TimeSection"
+            ][0][0],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            sections["StorageSchedule"]["raw_values"][
+                "Record[0].TimeSection[0][0]"
+            ],
+            "3 00:00:00-23:59:59",
+        )
 
     def test_read_sections_records_errors(self):
         client = FakeClient()
@@ -356,7 +430,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(
             [plan["name"] for plan in plans],
-            ["General", "NAS", "NTP", "Encode", "AutoMaintain", "MotionDetect"],
+            ["General", "NAS", "NTP", "Encode", "AutoMaintain", "MotionDetect",
+             "StorageSchedule"],
         )
 
     def test_general_changes_are_planned_and_localno_dropped(self):
@@ -430,6 +505,32 @@ class WriteAndVerifyTests(unittest.TestCase):
         self.assertTrue(result["changed"])
         self.assertEqual(result["mismatches"], {})
         self.assertEqual(client.writes, [("NTP", {"NTP.Address": "time.example"})])
+
+    def test_result_carries_storage_schedule_raw_values(self):
+        client = FakeClient()
+        original = client.get_section
+
+        def get_section(name):
+            section = original(name)
+            if name == "StorageSchedule":
+                section["raw_values"] = {
+                    "Record[0].TimeSection[0][0]": "1 00:00:00-23:59:59",
+                    "Snap[0].TimeSection[0][0]": "3 00:00:00-23:59:59",
+                }
+            return section
+
+        with mock.patch.object(client, "get_section", side_effect=get_section):
+            result = configfile.write_and_verify(
+                client,
+                "StorageSchedule",
+                {"StorageSchedule.Recording.Motion": "false"},
+                client.sections["StorageSchedule"],
+            )
+        self.assertTrue(result["verified"])
+        self.assertEqual(
+            result["raw_values"]["Record[0].TimeSection[0][0]"],
+            "1 00:00:00-23:59:59",
+        )
 
     def test_camera_rejection_raises(self):
         client = FakeClient()
@@ -605,6 +706,31 @@ class ApplyDocumentTests(unittest.TestCase):
         )
         ntp = [r for r in report["results"] if r["name"] == "NTP"][0]
         self.assertEqual(ntp["keys"], ["NTP.Address"])
+
+    def test_applies_storage_schedule_changes(self):
+        client = FakeClient()
+        sections = base_sections()
+        sections["StorageSchedule"]["StorageSchedule.Recording.Motion"] = "false"
+        doc = document()
+        doc["sections"]["StorageSchedule"]["values"] = sections[
+            "StorageSchedule"
+        ]
+        report = configfile.apply_document(client, doc)
+        self.assertTrue(report["changed"])
+        self.assertTrue(report["verified"])
+        self.assertEqual(
+            client.writes,
+            [(
+                "StorageSchedule",
+                {"StorageSchedule.Recording.Motion": "false"},
+            )],
+        )
+        self.assertEqual(
+            client.sections["StorageSchedule"][
+                "StorageSchedule.Recording.Motion"
+            ],
+            "false",
+        )
 
     def test_aborts_after_the_first_camera_error(self):
         client = FakeClient()

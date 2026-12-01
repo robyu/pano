@@ -35,6 +35,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import cgi_config
+import schemas
 
 ROWS = 18
 COLS = 22
@@ -276,6 +277,144 @@ def parse_mask(config: Dict[str, str], channel: int = 0) -> Dict[str, Any]:
             }
         )
     return result
+
+
+def time_section_mask(value: Any) -> int:
+    """Return the leading bitmask from a Dahua ``TimeSection`` value."""
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return 0
+    try:
+        return int(text.split()[0], 10)
+    except (ValueError, IndexError):
+        return 0
+
+
+def _storage_time_sections(table: Any, name: str) -> List[List[Any]]:
+    if not isinstance(table, list) or not table or not isinstance(table[0], dict):
+        raise CameraError("camera returned no {} channel".format(name))
+    sections = table[0].get("TimeSection")
+    if (
+        not isinstance(sections, list)
+        or len(sections) < schemas.STORAGE_SCHEDULE_DAYS
+    ):
+        raise CameraError(
+            "camera returned an unexpected {} TimeSection table".format(name)
+        )
+    for day in sections[: schemas.STORAGE_SCHEDULE_DAYS]:
+        if not isinstance(day, list) or not day:
+            raise CameraError(
+                "camera returned an unexpected {} TimeSection row".format(name)
+            )
+    return sections
+
+
+def _storage_schedule_masks(
+    table: Any, name: str
+) -> Dict[str, bool]:
+    """Derive the two console toggles from period 0 of every day."""
+    sections = _storage_time_sections(table, name)
+    masks = [
+        time_section_mask(day[0])
+        for day in sections[: schemas.STORAGE_SCHEDULE_DAYS]
+    ]
+    return {
+        "General": all(
+            mask & schemas.STORAGE_SCHEDULE_BIT_GENERAL for mask in masks
+        ),
+        "Motion": all(
+            mask & schemas.STORAGE_SCHEDULE_BIT_MOTION for mask in masks
+        ),
+    }
+
+
+def storage_schedule_values(
+    record_table: Any, snap_table: Any
+) -> Dict[str, str]:
+    """Return the flat synthetic StorageSchedule values for both tables."""
+    record = _storage_schedule_masks(
+        record_table, schemas.STORAGE_SCHEDULE_RECORD
+    )
+    snap = _storage_schedule_masks(snap_table, schemas.STORAGE_SCHEDULE_SNAP)
+
+    def flag(value: bool) -> str:
+        return "true" if value else "false"
+
+    return {
+        "StorageSchedule.Recording.General": flag(record["General"]),
+        "StorageSchedule.Recording.Motion": flag(record["Motion"]),
+        "StorageSchedule.Snapshot.General": flag(snap["General"]),
+        "StorageSchedule.Snapshot.Motion": flag(snap["Motion"]),
+    }
+
+
+def _flatten_config_node(prefix: str, value: Any, result: Dict[str, Any]) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _flatten_config_node("{}.{}".format(prefix, key), item, result)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _flatten_config_node(
+                "{}[{}]".format(prefix, index), item, result
+            )
+    else:
+        result[prefix] = value
+
+
+def flatten_storage_table(name: str, table: Any) -> Dict[str, Any]:
+    """Flatten an RPC2 Record/Snap table into Dahua CGI-style keys."""
+    result: Dict[str, Any] = {}
+    _flatten_config_node(name, table, result)
+    return result
+
+
+def storage_schedule_raw_values(
+    record_table: Any, snap_table: Any
+) -> Dict[str, Any]:
+    """Return the actual flat Record/Snap configuration items for display."""
+    result = flatten_storage_table(
+        schemas.STORAGE_SCHEDULE_RECORD, record_table
+    )
+    result.update(
+        flatten_storage_table(schemas.STORAGE_SCHEDULE_SNAP, snap_table)
+    )
+    return result
+
+
+def build_storage_time_section(mask: int) -> List[List[str]]:
+    """Build a canonical 7x6 full-day schedule for ``mask``.
+
+    Only period 0 carries the mask; periods 1-5 are cleared. This matches the
+    console's 24x7 model and the camera UI's full-week action.
+    """
+    active = "{} {}-{}".format(
+        mask, schemas.STORAGE_SCHEDULE_START, schemas.STORAGE_SCHEDULE_END
+    )
+    inactive = "0 {}-{}".format(
+        schemas.STORAGE_SCHEDULE_START, schemas.STORAGE_SCHEDULE_END
+    )
+    row = [active] + [inactive] * (schemas.STORAGE_SCHEDULE_PERIODS - 1)
+    return [list(row) for _ in range(schemas.STORAGE_SCHEDULE_DAYS)]
+
+
+def set_storage_schedule_mask(table: Any, name: str, mask: int) -> Any:
+    """Replace the weekly TimeSection rows of an RPC2 Record/Snap table."""
+    sections = _storage_time_sections(table, name)
+    canonical = build_storage_time_section(mask)
+    for index, row in enumerate(canonical):
+        sections[index][:] = row
+    return table
+
+
+def _storage_schedule_mask(
+    values: Dict[str, str], prefix: str
+) -> int:
+    mask = 0
+    if schemas.truthy(values.get("StorageSchedule.{}.General".format(prefix))):
+        mask |= schemas.STORAGE_SCHEDULE_BIT_GENERAL
+    if schemas.truthy(values.get("StorageSchedule.{}.Motion".format(prefix))):
+        mask |= schemas.STORAGE_SCHEDULE_BIT_MOTION
+    return mask
 
 
 def rpc_default_password(
@@ -616,6 +755,8 @@ class CameraClient:
         return values, duplicates, text
 
     def get_section(self, name: str) -> Dict[str, Any]:
+        if name == "StorageSchedule":
+            return self.get_storage_schedule()
         values, duplicates, text = self.get_config(name)
         return {
             "name": name,
@@ -625,9 +766,68 @@ class CameraClient:
             "revision": cgi_config.revision(values),
         }
 
+    def get_storage_schedule(self) -> Dict[str, Any]:
+        """Read the Record/Snap tables and derive the four console toggles."""
+        record_table = self.rpc_get_config(schemas.STORAGE_SCHEDULE_RECORD)
+        snap_table = self.rpc_get_config(schemas.STORAGE_SCHEDULE_SNAP)
+        values = storage_schedule_values(record_table, snap_table)
+        return {
+            "name": "StorageSchedule",
+            "values": values,
+            "duplicates": [],
+            "raw": "",
+            "revision": cgi_config.revision(values),
+            "raw_values": storage_schedule_raw_values(
+                record_table, snap_table
+            ),
+            "raw_tables": {
+                schemas.STORAGE_SCHEDULE_RECORD: record_table,
+                schemas.STORAGE_SCHEDULE_SNAP: snap_table,
+            },
+        }
+
+    def set_storage_schedule(self, changes: Dict[str, str]) -> str:
+        """Apply the four synthetic toggles to the Record/Snap schedules.
+
+        Each affected table is read in full, only its ``TimeSection`` rows are
+        replaced, and the complete table is written back over RPC2. Other
+        fields and channels are preserved.
+        """
+        record_table = self.rpc_get_config(schemas.STORAGE_SCHEDULE_RECORD)
+        snap_table = self.rpc_get_config(schemas.STORAGE_SCHEDULE_SNAP)
+        current = storage_schedule_values(record_table, snap_table)
+        effective = dict(current)
+        effective.update(changes)
+        record_mask = _storage_schedule_mask(effective, "Recording")
+        snap_mask = _storage_schedule_mask(effective, "Snapshot")
+        current_record = _storage_schedule_mask(current, "Recording")
+        current_snap = _storage_schedule_mask(current, "Snapshot")
+        written: List[str] = []
+        if record_mask != current_record:
+            set_storage_schedule_mask(
+                record_table, schemas.STORAGE_SCHEDULE_RECORD, record_mask
+            )
+            self.rpc_set_config(schemas.STORAGE_SCHEDULE_RECORD, record_table)
+            written.append(schemas.STORAGE_SCHEDULE_RECORD)
+        if snap_mask != current_snap:
+            set_storage_schedule_mask(
+                snap_table, schemas.STORAGE_SCHEDULE_SNAP, snap_mask
+            )
+            self.rpc_set_config(schemas.STORAGE_SCHEDULE_SNAP, snap_table)
+            written.append(schemas.STORAGE_SCHEDULE_SNAP)
+        self.log.info(
+            "RPC2 storage schedule write tables=%s record_mask=%d snap_mask=%d",
+            written,
+            record_mask,
+            snap_mask,
+        )
+        return "OK (RPC2)"
+
     def set_section_changes(self, name: str, changes: Dict[str, str]) -> str:
         if not changes:
             return "OK (no changes)"
+        if name == "StorageSchedule":
+            return self.set_storage_schedule(changes)
         if name == "NAS" and self.nas_writes_via_rpc():
             # The IP2M-842 rejects the flat CGI NAS setConfig with ``Error`` and
             # the rejected write can drop the web server. Its own UI writes the

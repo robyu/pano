@@ -117,11 +117,12 @@ gitignored. Mirrors created by older builds under a label (for example
 ## Configuration
 
 The **Configuration** view lists the allowlisted sections (`General`,
-`Network`, `NAS`, `NTP`, `Encode`, `AutoMaintain`, `MotionDetect`) and shows
-sanitized raw JSON for each. Every section has a schema-driven form; only fields
-declared in `schemas.py` are writable. In `General`, `LocalNo` remains
-read-only; the machine name and login-lockout fields can be edited. Unknown
-firmware keys remain visible in the raw viewer but cannot be changed.
+`Network`, `NAS`, `NTP`, `Encode`, `AutoMaintain`, `MotionDetect`,
+`StorageSchedule`) and shows sanitized raw JSON for each. Every section has a
+schema-driven form; only fields declared in `schemas.py` are writable. In
+`General`, `LocalNo` remains read-only; the machine name and login-lockout
+fields can be edited. Unknown firmware keys remain visible in the raw viewer
+but cannot be changed.
 `Network.bond0.*` (the inert bonding pseudo-interface) is read-only and appears
 only in the raw JSON. On the Network form, `IPAddress`, `SubnetMask`, and
 `DefaultGateway` stay populated but are disabled while that interface's
@@ -138,6 +139,21 @@ mirror, backups, and `--config read/write` keep the raw FPS value. On the
 IP2M-842 the flat CGI Encode write is rejected, so the console uses the RPC2
 full-table read-modify-write for Encode as well.
 
+The **Storage schedule** form has four 24x7 toggles: recording general,
+recording motion, snapshot general, and snapshot motion. The console reads the
+camera's `Record[0].TimeSection` and `Snap[0].TimeSection` tables, derives the
+four toggles from period 0 of every day, and writes back a canonical week:
+period 0 is `00:00:00-23:59:59` for all seven days and periods 1-5 are cleared.
+This intentionally collapses any existing per-day or per-hour schedule; it does
+not expose those periods. The leading `TimeSection` value is a bitmask
+(`1` general, `2` motion); alarm bits are not preserved. Both tables are written
+through the RPC2 full-table API, so other fields and channels are retained.
+The raw configuration pane for this section shows the actual flattened camera
+keys (`Record[n].TimeSection[day][period]`, `Snap[n].TimeSection[day][period]`,
+and other `Record`/`Snap` fields); the four `StorageSchedule.*` toggles are
+synthetic and form-only. Pre-write backups include the original raw `Record`
+and `Snap` tables under the section's `raw_tables` key.
+
 Apply re-reads the live section, checks the section revision, sends only changed
 keys, then re-reads and verifies every key. A stale revision returns 409; a
 verification mismatch returns 502 with expected/actual values and does not
@@ -145,11 +161,11 @@ update the mirror. `MotionDetect` in the Configuration view edits only `Enable`
 and `Level`; the 18x22 mask is still edited in the Legacy mask tab, and window
 models remain read-only.
 
-`General`, `Network`, and `NAS` are marked dangerous and require the typed
-confirmation phrase shown in the UI (`APPLY GENERAL`, `APPLY NETWORK`,
-`APPLY NAS`). Before any of those writes, the console reads all allowlisted
-sections and writes a complete sanitized backup under `amcrest-console/backups/`
-(mode 0600, gitignored). Network address changes can disconnect the camera; the
+`General`, `Network`, `NAS`, and `StorageSchedule` are marked dangerous and
+require the typed confirmation phrase shown in the UI (`APPLY GENERAL`,
+`APPLY NETWORK`, `APPLY NAS`, `APPLY STORAGE SCHEDULE`). Before any of those
+writes, the console reads all allowlisted sections and writes a complete
+sanitized backup under `amcrest-console/backups/` (mode 0600, gitignored). Network address changes can disconnect the camera; the
 console reports the write as unverified and marks the mirror stale. Restart it
 with the new `--ip` if needed.
 

@@ -337,6 +337,8 @@ class ConsoleServer(ThreadingHTTPServer):
         values: Dict[str, str],
         duplicates: Optional[List[str]] = None,
         stale: bool = False,
+        raw_tables: Optional[Dict[str, Any]] = None,
+        raw_values: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return configfile.section_payload(
             name,
@@ -345,6 +347,8 @@ class ConsoleServer(ThreadingHTTPServer):
             stale=stale,
             model=self.camera_config.get("model"),
             ui=True,
+            raw_tables=raw_tables,
+            raw_values=raw_values,
         )
 
     def save_config_section(
@@ -355,11 +359,18 @@ class ConsoleServer(ThreadingHTTPServer):
         verified: bool = True,
         last_apply: Optional[str] = None,
         stale: bool = False,
+        raw_tables: Optional[Dict[str, Any]] = None,
+        raw_values: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         existing = self.load_mirror() or {}
         configuration = dict(existing.get("configuration") or {})
         configuration[self.configuration_key(name)] = self.config_section(
-            name, values, duplicates=duplicates, stale=stale
+            name,
+            values,
+            duplicates=duplicates,
+            stale=stale,
+            raw_tables=raw_tables,
+            raw_values=raw_values,
         )
         doc = state.new_mirror(
             self.camera_meta(),
@@ -1023,7 +1034,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             )
             return
         doc = self.server.save_config_section(
-            name, section["values"], duplicates=section["duplicates"]
+            name,
+            section["values"],
+            duplicates=section["duplicates"],
+            raw_tables=section.get("raw_tables"),
+            raw_values=section.get("raw_values"),
         )
         payload = doc["configuration"][self.server.configuration_key(name)]
         LOG.info(
@@ -1152,7 +1167,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 section["revision"],
             )
             doc = self.server.save_config_section(
-                name, section["values"], duplicates=section["duplicates"]
+                name,
+                section["values"],
+                duplicates=section["duplicates"],
+                raw_tables=section.get("raw_tables"),
+                raw_values=section.get("raw_values"),
             )
             self._send_json(
                 HTTPStatus.CONFLICT,
@@ -1176,7 +1195,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if not normalized:
             LOG.info("config apply no-op name=%s", name)
             doc = self.server.save_config_section(
-                name, section["values"], duplicates=section["duplicates"]
+                name,
+                section["values"],
+                duplicates=section["duplicates"],
+                raw_tables=section.get("raw_tables"),
+                raw_values=section.get("raw_values"),
             )
             self._send_json(
                 HTTPStatus.OK,
@@ -1218,6 +1241,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 verified=False,
                 last_apply=state.now_iso(),
                 stale=True,
+                raw_tables=section.get("raw_tables"),
+                raw_values=section.get("raw_values"),
             )
             self._send_json(
                 HTTPStatus.OK,
@@ -1257,6 +1282,8 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             duplicates=result.get("duplicates") or [],
             verified=True,
             last_apply=state.now_iso(),
+            raw_tables=result.get("raw_tables"),
+            raw_values=result.get("raw_values"),
         )
         payload = doc["configuration"][self.server.configuration_key(name)]
         LOG.info(

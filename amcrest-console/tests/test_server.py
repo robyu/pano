@@ -24,6 +24,13 @@ BASE = "/"
 
 
 class MockCamera:
+    @staticmethod
+    def storage_time_sections(mask):
+        active = "{} 00:00:00-23:59:59".format(mask)
+        inactive = "0 00:00:00-23:59:59"
+        row = [active] + [inactive] * 5
+        return [list(row) for _ in range(7)]
+
     def __init__(self):
         self.mask_values = [0x3FFFFF] * 18
         self.motion_enable = "true"
@@ -129,6 +136,19 @@ class MockCamera:
                 "TimeZone": 28,
                 "UpdatePeriod": 10,
             },
+            "Record": [
+                {
+                    "PreRecord": False,
+                    "Redundancy": False,
+                    "TimeSection": self.storage_time_sections(3),
+                }
+            ],
+            "Snap": [
+                {
+                    "HolidayEnable": False,
+                    "TimeSection": self.storage_time_sections(3),
+                }
+            ],
         }
         outer = self
 
@@ -1115,7 +1135,7 @@ class ConfigTests(ServerTestCase):
         self.assertEqual(
             names,
             ["General", "Network", "NAS", "NTP", "Encode", "AutoMaintain",
-             "MotionDetect"],
+             "MotionDetect", "StorageSchedule"],
         )
         network = [s for s in body["sections"] if s["name"] == "Network"][0]
         self.assertTrue(network["dangerous"])
@@ -1250,6 +1270,103 @@ class ConfigTests(ServerTestCase):
             if field["key"] == key
         ][0]
         self.assertEqual(fps["value"], "5")
+
+    def test_storage_schedule_get_lists_four_toggles(self):
+        status, body = self.get_config("StorageSchedule")
+        self.assertEqual(status, 200)
+        section = body["section"]
+        self.assertEqual(
+            section["values"]["StorageSchedule.Recording.General"], "true"
+        )
+        self.assertEqual(
+            section["values"]["StorageSchedule.Snapshot.Motion"], "true"
+        )
+        keys = [field["key"] for field in section["fields"]]
+        self.assertEqual(
+            sorted(keys),
+            [
+                "StorageSchedule.Recording.General",
+                "StorageSchedule.Recording.Motion",
+                "StorageSchedule.Snapshot.General",
+                "StorageSchedule.Snapshot.Motion",
+            ],
+        )
+        self.assertTrue(
+            any(
+                field["group"] == "Recording schedule"
+                for field in section["fields"]
+            )
+        )
+        self.assertEqual(
+            section["raw_values"]["Record[0].TimeSection[0][0]"],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            section["raw_values"]["Snap[0].TimeSection[0][0]"],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertNotIn(
+            "StorageSchedule.Recording.General", section["raw_values"]
+        )
+        saved = state.load(self.state_path)
+        self.assertEqual(
+            saved["configuration"]["StorageSchedule"]["raw_values"][
+                "Record[0].TimeSection[0][0]"
+            ],
+            "3 00:00:00-23:59:59",
+        )
+
+    def test_config_apply_storage_schedule_updates_both_tables(self):
+        _status, body = self.get_config("StorageSchedule")
+        status, _headers, raw = self.post_config(
+            {
+                "name": "StorageSchedule",
+                "changes": {
+                    "StorageSchedule.Recording.Motion": "false",
+                    "StorageSchedule.Snapshot.General": "true",
+                },
+                "revision": body["section"]["revision"],
+                "confirm": True,
+                "confirm_text": "APPLY STORAGE SCHEDULE",
+            }
+        )
+        result = json.loads(raw)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["verified"])
+        self.assertEqual(
+            self.mock.rpc_tables["Record"][0]["TimeSection"][0][0],
+            "1 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            self.mock.rpc_tables["Snap"][0]["TimeSection"][0][0],
+            "3 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            result["section"]["values"][
+                "StorageSchedule.Recording.Motion"
+            ],
+            "false",
+        )
+        self.assertEqual(
+            result["section"]["raw_values"]["Record[0].TimeSection[0][0]"],
+            "1 00:00:00-23:59:59",
+        )
+        self.assertEqual(
+            result["section"]["raw_values"]["Snap[0].TimeSection[0][0]"],
+            "3 00:00:00-23:59:59",
+        )
+
+    def test_config_apply_storage_schedule_requires_phrase(self):
+        _status, body = self.get_config("StorageSchedule")
+        status, _headers, _raw = self.post_config(
+            {
+                "name": "StorageSchedule",
+                "changes": {"StorageSchedule.Recording.Motion": "false"},
+                "revision": body["section"]["revision"],
+                "confirm": True,
+            }
+        )
+        self.assertEqual(status, 400)
 
     def test_config_get_unknown_section_is_not_found(self):
         status, _body = self.get_config("FTP")
@@ -1649,10 +1766,16 @@ class ConfigTests(ServerTestCase):
         self.assertIn("attachment", headers.get("Content-Disposition", ""))
         self.assertEqual(body["kind"], state.BACKUP_KIND)
         self.assertTrue(body["complete"])
-        self.assertEqual(len(body["sections"]), 7)
+        self.assertEqual(len(body["sections"]), 8)
         self.assertEqual(
             body["sections"]["NAS"]["values"]["NAS[0].Password"],
             "<redacted>",
+        )
+        self.assertIn(
+            "raw_tables", body["sections"]["StorageSchedule"]
+        )
+        self.assertIn(
+            "raw_values", body["sections"]["StorageSchedule"]
         )
 
     def test_backup_requires_login(self):

@@ -34,7 +34,9 @@ class SectionForKeyTests(unittest.TestCase):
 
 class SectionTests(unittest.TestCase):
     def test_sections_match_camera_allowlist(self):
-        self.assertEqual(tuple(schemas.SECTIONS), tuple(camera.SECTIONS))
+        self.assertEqual(tuple(schemas.CAMERA_SECTIONS), tuple(camera.SECTIONS))
+        self.assertIn("StorageSchedule", schemas.SECTIONS)
+        self.assertNotIn("StorageSchedule", camera.SECTIONS)
 
     def test_unknown_section_is_rejected(self):
         with self.assertRaises(schemas.SchemaError):
@@ -444,6 +446,66 @@ class NormalizeTests(unittest.TestCase):
         spec = self.spec("NTP", "NTP.Address")
         with self.assertRaises(schemas.SchemaError):
             schemas.normalize_value(spec, "a\nb")
+
+
+class StorageScheduleTests(unittest.TestCase):
+    def values(self):
+        return {
+            "StorageSchedule.Recording.General": "true",
+            "StorageSchedule.Recording.Motion": "false",
+            "StorageSchedule.Snapshot.General": "false",
+            "StorageSchedule.Snapshot.Motion": "true",
+        }
+
+    def test_section_metadata(self):
+        info = schemas.section_info("StorageSchedule")
+        self.assertTrue(info["dangerous"])
+        self.assertEqual(info["confirm_text"], "APPLY STORAGE SCHEDULE")
+        self.assertIn("24x7", info["warning"])
+        self.assertIn("StorageSchedule", schemas.SECTIONS)
+        self.assertNotIn("StorageSchedule", schemas.CAMERA_SECTIONS)
+
+    def test_fields_are_four_booleans_in_two_groups(self):
+        fields = {
+            field["key"]: field
+            for field in schemas.fields_for(
+                "StorageSchedule", self.values(), ui=True
+            )
+        }
+        self.assertEqual(len(fields), 4)
+        self.assertEqual(
+            fields["StorageSchedule.Recording.General"]["type"], "boolean"
+        )
+        self.assertEqual(
+            fields["StorageSchedule.Recording.General"]["group"],
+            "Recording schedule",
+        )
+        self.assertEqual(
+            fields["StorageSchedule.Snapshot.Motion"]["group"],
+            "Snapshot schedule",
+        )
+        self.assertTrue(
+            fields["StorageSchedule.Snapshot.Motion"]["value"] == "true"
+        )
+
+    def test_section_for_key_and_unknown_field(self):
+        for key in self.values():
+            self.assertEqual(
+                schemas.section_for_key(key), "StorageSchedule"
+            )
+        spec = schemas.field_spec(
+            "StorageSchedule", "StorageSchedule.Recording.Bogus"
+        )
+        self.assertFalse(spec["writable"])
+
+    def test_boolean_normalization(self):
+        spec = schemas.field_spec(
+            "StorageSchedule", "StorageSchedule.Recording.General"
+        )
+        self.assertEqual(schemas.normalize_value(spec, "on"), "true")
+        self.assertEqual(schemas.normalize_value(spec, False), "false")
+        with self.assertRaises(schemas.SchemaError):
+            schemas.normalize_value(spec, "sometimes")
 
 
 if __name__ == "__main__":
