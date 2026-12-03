@@ -14,7 +14,6 @@ block cross-origin writes. Camera credentials are kept in memory only.
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import hmac
 import ipaddress
@@ -87,6 +86,51 @@ def _header_text(value: Any) -> str:
         .replace("\n", " ")
         .strip()[:300]
     )
+
+
+def _validate_section_request(
+    body: Dict[str, Any], model: Optional[str]
+) -> Tuple[Optional[Tuple[str, Dict[str, str], str]], Optional[Dict[str, Any]]]:
+    """Validate a ``POST /api/config`` body; return ``(parsed, error)``."""
+    unknown = set(body) - {
+        "name",
+        "changes",
+        "revision",
+        "confirm",
+        "confirm_text",
+    }
+    if unknown:
+        return None, {
+            "error": "unexpected fields: {}".format(", ".join(sorted(unknown)))
+        }
+    name = body.get("name")
+    if name not in schemas.SECTIONS:
+        return None, {"error": "unknown configuration section"}
+    changes = body.get("changes")
+    if not isinstance(changes, dict) or not changes:
+        return None, {"error": "changes are required"}
+    hidden = sorted(
+        key
+        for key in changes
+        if not schemas.ui_field_visible(name, key, model, ui=True)
+    )
+    if hidden:
+        return None, {
+            "error": "field not editable on this camera: {}".format(
+                ", ".join(hidden)
+            )
+        }
+    if body.get("confirm") is not True:
+        return None, {"error": "confirmation required"}
+    phrase = schemas.CONFIRM_PHRASES.get(name)
+    if phrase and body.get("confirm_text") != phrase:
+        return None, {
+            "error": "confirmation text must be: {}".format(phrase)
+        }
+    revision = body.get("revision")
+    if not isinstance(revision, str) or not revision:
+        return None, {"error": "revision required"}
+    return (name, changes, revision), None
 
 
 def local_ip_addresses() -> list:
@@ -186,7 +230,7 @@ class ConsoleServer(ThreadingHTTPServer):
             self.state_path, self.camera_config, self.backup_dir, ui=True
         )
         self.suspend_nas_enabled = bool(suspend_nas)
-        self.nas_lock = threading.Lock()
+        self.nas_lock = threading.RLock()
         self.session: Optional[Dict[str, Any]] = None
         self.session_lock = threading.Lock()
         self.login_failures: Dict[str, int] = {}
@@ -432,6 +476,98 @@ class ConsoleServer(ThreadingHTTPServer):
         )
         LOG.info("NAS restore ok keys=%s", outcome["restored"])
         return outcome
+
+    def snapshot_with_nas(
+        self, client: CameraClient
+    ) -> Tuple[int, Dict[str, str], Any, Optional[Any]]:
+        """Fetch a snapshot, suspending/restoring NAS around it.
+
+        Returns ``(status, headers, body_or_payload, restore)``. ``body`` is
+        bytes for a snapshot or a dict for a JSON error. ``restore`` is a
+        callable the caller runs after sending the image (or None).
+        """
+        cache: Optional[Dict[str, Any]] = None
+        suspend_error: Optional[str] = None
+        headers: Dict[str, str] = {}
+        body = b""
+        with self.nas_lock:
+            if self.suspend_nas_enabled:
+                cache = self.suspend_nas(client)
+                suspend_error = cache.get("error")
+            if suspend_error:
+                if cache:
+                    outcome = self.restore_nas(client, cache)
+                    if outcome.get("error"):
+                        LOG.warning(
+                            "NAS restore failed after suspend error: %s",
+                            outcome["error"],
+                        )
+                return (
+                    HTTPStatus.BAD_GATEWAY,
+                    {},
+                    {
+                        "error": "NAS/FTP could not be disabled; snapshot skipped",
+                        "nas_suspend_error": suspend_error,
+                    },
+                    None,
+                )
+            try:
+                headers, body = client.snapshot(
+                    timeout=NAS_SNAPSHOT_TIMEOUT
+                )
+            except CameraError as error:
+                restore_error: Optional[str] = None
+                if cache:
+                    outcome = self.restore_nas(client, cache)
+                    restore_error = outcome.get("error")
+                message = redact_text(str(error))
+                lowered = message.lower()
+                timed_out = "timed out" in lowered or "timeout" in lowered
+                payload: Dict[str, Any] = {
+                    "error": (
+                        "motion mask image did not load within 30 seconds"
+                        if timed_out
+                        else "motion mask image download failed: {}".format(
+                            message[:300]
+                        )
+                    )
+                }
+                if suspend_error:
+                    payload["nas_suspend_error"] = suspend_error
+                if restore_error:
+                    payload["nas_restore_error"] = restore_error
+                return (
+                    HTTPStatus.GATEWAY_TIMEOUT
+                    if timed_out
+                    else HTTPStatus.BAD_GATEWAY,
+                    {},
+                    payload,
+                    None,
+                )
+        LOG.debug("snapshot response bytes=%d", len(body))
+        out_headers = {
+            "Content-Type": headers.get("Content-Type") or "image/jpeg",
+            "Content-Length": str(len(body)),
+            "Cache-Control": "no-store",
+        }
+        if self.suspend_nas_enabled:
+            out_headers["X-NAS-Suspended"] = str(
+                len((cache or {}).get("changed") or [])
+            )
+        if suspend_error:
+            out_headers["X-NAS-Suspend-Warning"] = _header_text(suspend_error)
+        restore = None
+        if cache:
+
+            def restore() -> None:
+                outcome = self.restore_nas(client, cache)
+                if outcome.get("error"):
+                    LOG.warning(
+                        "NAS restore failed after snapshot: %s",
+                        outcome["error"],
+                    )
+
+        return (HTTPStatus.OK, out_headers, body, restore)
 
     def read_sections(
         self, client: CameraClient
@@ -722,105 +858,33 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         if client is None:
             return
         LOG.info("snapshot request start")
-        cache: Optional[Dict[str, Any]] = None
-        suspend_error: Optional[str] = None
-        snapshot_error: Optional[CameraError] = None
-        headers: Dict[str, str] = {}
-        body = b""
         with self.server.nas_lock:
-            if self.server.suspend_nas_enabled:
-                cache = self.server.suspend_nas(client)
-                suspend_error = cache.get("error")
-            if suspend_error:
-                # Do not make the browser wait on a camera whose storage service
-                # is blocking NAS writes: report the failure promptly, then
-                # restore whatever the partial attempt changed.
-                self._send_json(
-                    HTTPStatus.BAD_GATEWAY,
-                    {
-                        "error": "NAS/FTP could not be disabled; snapshot skipped",
-                        "nas_suspend_error": suspend_error,
-                    },
-                )
-                if cache:
-                    outcome = self.server.restore_nas(client, cache)
-                    if outcome.get("error"):
-                        LOG.warning(
-                            "NAS restore failed after suspend error: %s",
-                            outcome["error"],
-                        )
-                return
+            status, headers, body, restore = self.server.snapshot_with_nas(
+                client
+            )
             try:
-                headers, body = client.snapshot(
-                    timeout=NAS_SNAPSHOT_TIMEOUT
-                )
-            except CameraError as error:
-                snapshot_error = error
-                LOG.warning("snapshot request failed: %s", error)
-            if snapshot_error is not None:
-                restore_error: Optional[str] = None
-                if cache:
-                    outcome = self.server.restore_nas(client, cache)
-                    restore_error = outcome.get("error")
-                message = redact_text(str(snapshot_error))
-                lowered = message.lower()
-                timed_out = "timed out" in lowered or "timeout" in lowered
-                payload: Dict[str, Any] = {
-                    "error": (
-                        "motion mask image did not load within 30 seconds"
-                        if timed_out
-                        else "motion mask image download failed: {}".format(
-                            message[:300]
-                        )
+                if isinstance(body, dict):
+                    self._send_json(status, body)
+                    return
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                try:
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except (
+                    BrokenPipeError,
+                    ConnectionResetError,
+                    ConnectionAbortedError,
+                ):
+                    LOG.debug(
+                        "snapshot client disconnected bytes=%d", len(body)
                     )
-                }
-                if suspend_error:
-                    payload["nas_suspend_error"] = suspend_error
-                if restore_error:
-                    payload["nas_restore_error"] = restore_error
-                self._send_json(
-                    HTTPStatus.GATEWAY_TIMEOUT
-                    if timed_out
-                    else HTTPStatus.BAD_GATEWAY,
-                    payload,
-                )
-                return
-            LOG.debug("snapshot response bytes=%d", len(body))
-            content_type = headers.get("Content-Type") or "image/jpeg"
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            if self.server.suspend_nas_enabled:
-                self.send_header(
-                    "X-NAS-Suspended",
-                    str(len((cache or {}).get("changed") or [])),
-                )
-            if suspend_error:
-                self.send_header(
-                    "X-NAS-Suspend-Warning", _header_text(suspend_error)
-                )
-            try:
-                self.end_headers()
-                self.wfile.write(body)
-                self.wfile.flush()
-            except (
-                BrokenPipeError,
-                ConnectionResetError,
-                ConnectionAbortedError,
-            ):
-                LOG.debug(
-                    "snapshot client disconnected bytes=%d", len(body)
-                )
-                self.close_connection = True
+                    self.close_connection = True
             finally:
-                if cache:
-                    outcome = self.server.restore_nas(client, cache)
-                    if outcome.get("error"):
-                        LOG.warning(
-                            "NAS restore failed after snapshot: %s",
-                            outcome["error"],
-                        )
+                if restore is not None:
+                    restore()
 
     def _api_motion_get(self) -> None:
         client = self._require_session()
@@ -990,225 +1054,69 @@ class ConsoleHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _section_response(
+        self, name: str, result: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Save a section result to the mirror and build its HTTP payload."""
+        doc = None
+        if result["save"] is not None:
+            doc = self.server.save_config_section(**result["save"])
+        elif result["include_mirror"]:
+            doc = self.server.load_mirror()
+        payload = dict(result["body"])
+        if result["include_section"]:
+            payload["section"] = doc["configuration"][
+                self.server.configuration_key(name)
+            ]
+        if result["include_mirror"]:
+            payload["mirror"] = self.server.mirror_meta(
+                doc, stale=result["stale"]
+            )
+        if (
+            result["status"] == HTTPStatus.OK
+            and payload.get("verified")
+            and payload.get("changed")
+        ):
+            LOG.info(
+                "config apply verified name=%s revision=%s",
+                name,
+                payload.get("section", {}).get("revision"),
+            )
+        return payload
+
     def _api_config_post(self) -> None:
         body = self._read_json()
         if body is None:
             return
-        unknown = set(body) - {
-            "name",
-            "changes",
-            "revision",
-            "confirm",
-            "confirm_text",
-        }
-        if unknown:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "unexpected fields: {}".format(", ".join(sorted(unknown)))},
-            )
-            return
-        name = body.get("name")
-        if name not in schemas.SECTIONS:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "unknown configuration section"}
-            )
-            return
-        changes = body.get("changes")
-        if not isinstance(changes, dict) or not changes:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "changes are required"}
-            )
-            return
-        model = self.server.camera_config.get("model")
-        hidden = sorted(
-            key
-            for key in changes
-            if not schemas.ui_field_visible(name, key, model, ui=True)
+        parsed, error = _validate_section_request(
+            body, self.server.camera_config.get("model")
         )
-        if hidden:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {
-                    "error": "field not editable on this camera: {}".format(
-                        ", ".join(hidden)
-                    )
-                },
-            )
+        if error is not None:
+            self._send_json(HTTPStatus.BAD_REQUEST, error)
             return
-        if body.get("confirm") is not True:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "confirmation required"}
-            )
-            return
-        phrase = schemas.CONFIRM_PHRASES.get(name)
-        if phrase and body.get("confirm_text") != phrase:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"error": "confirmation text must be: {}".format(phrase)},
-            )
-            return
-        revision = body.get("revision")
-        if not isinstance(revision, str) or not revision:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST, {"error": "revision required"}
-            )
-            return
+        name, changes, revision = parsed
         client = self._require_session()
         if client is None:
             return
 
         LOG.info("config apply request start name=%s", name)
-        section = client.get_section(name)
-        if section["duplicates"]:
-            self._send_json(
-                HTTPStatus.CONFLICT,
-                {
-                    "error": "camera returned duplicate config keys; refusing write",
-                    "duplicates": section["duplicates"],
-                },
-            )
-            return
-        if revision != section["revision"]:
-            LOG.warning(
-                "config apply rejected: stale revision name=%s expected=%s current=%s",
-                name,
-                revision,
-                section["revision"],
-            )
-            doc = self.server.save_config_section(
-                name,
-                section["values"],
-                duplicates=section["duplicates"],
-                raw_tables=section.get("raw_tables"),
-                raw_values=section.get("raw_values"),
-            )
-            self._send_json(
-                HTTPStatus.CONFLICT,
-                {
-                    "error": "camera config changed; reload before applying",
-                    "section": doc["configuration"][
-                        self.server.configuration_key(name)
-                    ],
-                    "mirror": self.server.mirror_meta(doc),
-                },
-            )
-            return
-        try:
-            normalized = cgi_config.diff_changes(
-                name, section["values"], changes, display=True
-            )
-        except cgi_config.ConfigError as error:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
-            return
-
-        if not normalized:
-            LOG.info("config apply no-op name=%s", name)
-            doc = self.server.save_config_section(
-                name,
-                section["values"],
-                duplicates=section["duplicates"],
-                raw_tables=section.get("raw_tables"),
-                raw_values=section.get("raw_values"),
-            )
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "changed": False,
-                    "verified": True,
-                    "section": doc["configuration"][
-                        self.server.configuration_key(name)
-                    ],
-                    "mirror": self.server.mirror_meta(doc),
-                },
-            )
-            return
-
-        backup_file: Optional[Path] = None
-        if name in schemas.DANGEROUS_SECTIONS:
-            backup_file, _backup = self.server.write_backup(client)
-
         lock = (
             self.server.nas_lock
             if name == configfile.NAS_SECTION
-            else contextlib.nullcontext()
+            else None
         )
-        with lock:
-            result = configfile.write_and_verify(
-                client,
-                name,
-                normalized,
-                section["values"],
-                backup_path=backup_file,
-                log=LOG,
-            )
-
-        if result["disconnected"]:
-            doc = self.server.save_config_section(
-                name,
-                result["values"],
-                duplicates=section["duplicates"],
-                verified=False,
-                last_apply=state.now_iso(),
-                stale=True,
-                raw_tables=section.get("raw_tables"),
-                raw_values=section.get("raw_values"),
-            )
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "changed": True,
-                    "verified": False,
-                    "disconnected": True,
-                    "error": result["error"],
-                    "backup": result["backup"],
-                    "section": doc["configuration"][
-                        self.server.configuration_key(name)
-                    ],
-                    "mirror": self.server.mirror_meta(doc, stale=True),
-                },
-            )
-            return
-
-        if result["mismatches"]:
-            self._send_json(
-                HTTPStatus.BAD_GATEWAY,
-                {
-                    "error": "config write verification failed",
-                    "verified": False,
-                    "changed": True,
-                    "backup": result["backup"],
-                    "mismatches": result["mismatches"],
-                    "mirror": self.server.mirror_meta(
-                        self.server.load_mirror()
-                    ),
-                },
-            )
-            return
-
-        doc = self.server.save_config_section(
+        result = configfile.apply_section(
+            client,
             name,
-            result["values"],
-            duplicates=result.get("duplicates") or [],
-            verified=True,
-            last_apply=state.now_iso(),
-            raw_tables=result.get("raw_tables"),
-            raw_values=result.get("raw_values"),
-        )
-        payload = doc["configuration"][self.server.configuration_key(name)]
-        LOG.info(
-            "config apply verified name=%s revision=%s",
-            name,
-            payload.get("revision"),
+            changes,
+            revision,
+            self.server.backup_dir,
+            LOG,
+            backup=lambda: self.server.write_backup(client),
+            lock=lock,
         )
         self._send_json(
-            HTTPStatus.OK,
-            {
-                "changed": True,
-                "verified": True,
-                "backup": result["backup"],
-                "section": payload,
-                "mirror": self.server.mirror_meta(doc),
-            },
+            result["status"], self._section_response(name, result)
         )
 
     def _api_motion_put(self) -> None:

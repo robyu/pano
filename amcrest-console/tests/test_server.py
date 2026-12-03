@@ -1843,6 +1843,16 @@ class ClientDisconnectTests(unittest.TestCase):
         )
         handler.server = mock.Mock(suspend_nas_enabled=False)
         handler.server.nas_lock = threading.Lock()
+        handler.server.snapshot_with_nas = lambda client: (
+            200,
+            {
+                "Content-Type": "image/jpeg",
+                "Content-Length": "16",
+                "Cache-Control": "no-store",
+            },
+            b"x" * 16,
+            None,
+        )
         handler._require_session = lambda: fake_client
         handler.send_response = mock.Mock()
         handler.send_header = mock.Mock()

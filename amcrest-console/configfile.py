@@ -26,9 +26,11 @@ Everything here is stdlib only.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -391,6 +393,188 @@ def write_and_verify(
     result["raw_values"] = after.get("raw_values")
     result["raw_tables"] = after.get("raw_tables")
     return result
+
+
+def apply_section(
+    client: CameraClient,
+    name: str,
+    changes: Dict[str, str],
+    revision: str,
+    backup_dir: Optional[Path] = None,
+    log: logging.Logger = LOG,
+    backup: Optional[Any] = None,
+    lock: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Apply one section edit and return a structured HTTP-ready result.
+
+    The caller maps ``status``/``body`` onto the wire and, when ``save`` is set,
+    stores the returned section in the mirror. ``include_section`` asks the
+    caller to substitute the saved section payload, and ``include_mirror`` adds
+    ``mirror_meta`` for ``doc``.
+    """
+
+    def result(
+        status: int,
+        body: Dict[str, Any],
+        save: Optional[Dict[str, Any]] = None,
+        include_section: bool = False,
+        include_mirror: bool = False,
+        stale: bool = False,
+    ) -> Dict[str, Any]:
+        return {
+            "status": status,
+            "body": body,
+            "save": save,
+            "include_section": include_section,
+            "include_mirror": include_mirror,
+            "stale": stale,
+            "name": name,
+        }
+
+    section = client.get_section(name)
+    if section["duplicates"]:
+        return result(
+            HTTPStatus.CONFLICT,
+            {
+                "error": "camera returned duplicate config keys; refusing write",
+                "duplicates": section["duplicates"],
+            },
+        )
+    if revision != section["revision"]:
+        log.warning(
+            "config apply rejected: stale revision name=%s expected=%s current=%s",
+            name,
+            revision,
+            section["revision"],
+        )
+        return result(
+            HTTPStatus.CONFLICT,
+            {"error": "camera config changed; reload before applying"},
+            save={
+                "name": name,
+                "values": section["values"],
+                "duplicates": section["duplicates"],
+                "verified": True,
+                "last_apply": None,
+                "stale": False,
+                "raw_tables": section.get("raw_tables"),
+                "raw_values": section.get("raw_values"),
+            },
+            include_section=True,
+            include_mirror=True,
+        )
+
+    try:
+        normalized = cgi_config.diff_changes(
+            name, section["values"], changes, display=True
+        )
+    except cgi_config.ConfigError as error:
+        return result(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+
+    if not normalized:
+        log.info("config apply no-op name=%s", name)
+        return result(
+            HTTPStatus.OK,
+            {"changed": False, "verified": True},
+            save={
+                "name": name,
+                "values": section["values"],
+                "duplicates": section["duplicates"],
+                "verified": True,
+                "last_apply": None,
+                "stale": False,
+                "raw_tables": section.get("raw_tables"),
+                "raw_values": section.get("raw_values"),
+            },
+            include_section=True,
+            include_mirror=True,
+        )
+
+    backup_path: Optional[Path] = None
+    if name in schemas.DANGEROUS_SECTIONS:
+        if backup is not None:
+            backup_path, _backup_doc = backup()
+        else:
+            camera_meta = {
+                "host": client.host,
+                "port": client.port,
+                "model": client.model,
+            }
+            backup_path, _backup_doc = write_backup(
+                client,
+                camera_meta,
+                backup_dir,
+                str(client.host or ""),
+            )
+
+    with lock if lock is not None else contextlib.nullcontext():
+        outcome = write_and_verify(
+            client,
+            name,
+            normalized,
+            section["values"],
+            backup_path=backup_path,
+            log=log,
+        )
+
+    if outcome["disconnected"]:
+        return result(
+            HTTPStatus.OK,
+            {
+                "changed": True,
+                "verified": False,
+                "disconnected": True,
+                "error": outcome["error"],
+                "backup": outcome["backup"],
+            },
+            save={
+                "name": name,
+                "values": outcome["values"],
+                "duplicates": section["duplicates"],
+                "verified": False,
+                "last_apply": state.now_iso(),
+                "stale": True,
+                "raw_tables": section.get("raw_tables"),
+                "raw_values": section.get("raw_values"),
+            },
+            include_section=True,
+            include_mirror=True,
+            stale=True,
+        )
+
+    if outcome["mismatches"]:
+        return result(
+            HTTPStatus.BAD_GATEWAY,
+            {
+                "error": "config write verification failed",
+                "verified": False,
+                "changed": True,
+                "backup": outcome["backup"],
+                "mismatches": outcome["mismatches"],
+            },
+            include_mirror=True,
+        )
+
+    return result(
+        HTTPStatus.OK,
+        {
+            "changed": True,
+            "verified": True,
+            "backup": outcome["backup"],
+        },
+        save={
+            "name": name,
+            "values": outcome["values"],
+            "duplicates": outcome.get("duplicates") or [],
+            "verified": True,
+            "last_apply": state.now_iso(),
+            "stale": False,
+            "raw_tables": outcome.get("raw_tables"),
+            "raw_values": outcome.get("raw_values"),
+        },
+        include_section=True,
+        include_mirror=True,
+    )
 
 
 def plan_writes(
