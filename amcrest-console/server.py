@@ -42,8 +42,8 @@ from camera import (
     AuthError,
     CameraClient,
     CameraError,
-    redact_text,
 )
+from redact import redact_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {

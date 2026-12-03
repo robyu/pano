@@ -16,6 +16,8 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
+from schedule import STORAGE_SCHEDULE_FIELDS
+
 CAMERA_SECTIONS = (
     "General",
     "Network",
@@ -124,38 +126,6 @@ AUDIO_FIELD_RE = re.compile(r"\.Audio(?:\.|Enable$)")
 ENCODE_PROFILE_RE = re.compile(
     r"^Encode\[\d+\]\.(MainFormat|ExtraFormat|SnapFormat)\[(\d+)\]"
 )
-
-STORAGE_SCHEDULE_RECORD = "Record"
-STORAGE_SCHEDULE_SNAP = "Snap"
-STORAGE_SCHEDULE_DAYS = 7
-STORAGE_SCHEDULE_PERIODS = 6
-STORAGE_SCHEDULE_BIT_GENERAL = 1
-STORAGE_SCHEDULE_BIT_MOTION = 2
-STORAGE_SCHEDULE_BIT_ALARM = 4
-STORAGE_SCHEDULE_START = "00:00:00"
-STORAGE_SCHEDULE_END = "23:59:59"
-STORAGE_SCHEDULE_FIELDS = {
-    "StorageSchedule.Recording.General": {
-        "label": "Recording - general (24x7)",
-        "group": "Recording schedule",
-        "help": "Regular/timed recording, set to every day, all day.",
-    },
-    "StorageSchedule.Recording.Motion": {
-        "label": "Recording - motion (24x7)",
-        "group": "Recording schedule",
-        "help": "Motion-triggered recording, set to every day, all day.",
-    },
-    "StorageSchedule.Snapshot.General": {
-        "label": "Snapshot - general (24x7)",
-        "group": "Snapshot schedule",
-        "help": "Regular/timed snapshots, set to every day, all day.",
-    },
-    "StorageSchedule.Snapshot.Motion": {
-        "label": "Snapshot - motion (24x7)",
-        "group": "Snapshot schedule",
-        "help": "Motion-triggered snapshots, set to every day, all day.",
-    },
-}
 
 
 class SchemaError(ValueError):

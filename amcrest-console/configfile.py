@@ -35,7 +35,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import cgi_config
 import schemas
 import state
-from camera import CameraClient, CameraError, redact_text, sanitize
+from camera import CameraClient, CameraError
+from redact import redact_text, sanitize
 
 LOG = logging.getLogger("amcrest.configfile")
 

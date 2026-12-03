@@ -7,7 +7,7 @@ the camera. Phase 2 stores ``MotionDetect``; later phases can add other sections
 under ``configuration`` without changing the file layout.
 
 Writes are atomic (temp file + ``os.replace``), mode 0600, and serialized with
-an advisory lock. Secret-looking keys are redacted by ``camera.sanitize`` before
+an advisory lock. Secret-looking keys are redacted by ``redact.sanitize`` before
 anything reaches disk.
 """
 
@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
-from camera import sanitize
+from redact import sanitize
 
 try:  # POSIX only; macOS and Linux both have it.
     import fcntl

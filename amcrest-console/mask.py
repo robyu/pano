@@ -14,7 +14,8 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Iterable, List, Sequence
 
-from camera import COLS, ROWS
+ROWS = 18
+COLS = 22
 
 FULL_ROW = (1 << COLS) - 1
 FULL_MASK = [FULL_ROW] * ROWS
@@ -23,6 +24,33 @@ EMPTY_MASK = [0] * ROWS
 
 class MaskError(ValueError):
     """Raised when a mask cannot be decoded or encoded safely."""
+
+
+def mirror_region_values(values: List[int]) -> List[int]:
+    """Horizontally mirror legacy 22-bit Region rows.
+
+    On the IP2M-842, ``MotionDetectWindow[0].Region`` is the exact horizontal
+    mirror of the legacy ``Region`` model. When both models are present, keep
+    them consistent so whichever one the firmware uses gets the edited mask.
+    """
+    mirrored: List[int] = []
+    for value in values:
+        value = int(value)
+        result = 0
+        for col in range(COLS):
+            if (value >> col) & 1:
+                result |= 1 << (COLS - 1 - col)
+        mirrored.append(result)
+    return mirrored
+
+
+def decode_region_rows(region_values: List[int]) -> List[List[int]]:
+    return [[(int(value) >> col) & 1 for col in range(COLS)] for value in region_values]
+
+
+def ascii_mask(rows: List[List[int]]) -> str:
+    lines = ["".join("#" if bit else "." for bit in row) for row in rows]
+    return "\n".join(lines)
 
 
 def decode(region_values: Iterable[int]) -> List[List[int]]:
