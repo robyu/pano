@@ -37,6 +37,7 @@ import cgi_config
 import configfile
 import mask
 import mirror_store
+import models
 import schemas
 import state
 from camera import (
@@ -172,8 +173,11 @@ class ConsoleServer(ThreadingHTTPServer):
         suspend_nas: bool = True,
     ) -> None:
         super().__init__(address, ConsoleHandler)
-        self.camera_config = camera_config
-        self.name = str(camera_config.get("host") or "camera")
+        config = models.CameraConfig.from_mapping(camera_config)
+        self.camera_config = (
+            camera_config if isinstance(camera_config, dict) else config.to_mapping()
+        )
+        self.name = str(config.host or "camera")
         self.state_path = Path(state_path) if state_path else None
         self.backup_dir = (
             Path(backup_dir) if backup_dir else state.DEFAULT_BACKUP_DIR
@@ -193,10 +197,10 @@ class ConsoleServer(ThreadingHTTPServer):
             "console server ready name=%s camera=%s:%s model=%s auth=%s "
             "mirror=%s backups=%s listen=%s:%s allowed_hosts=%s",
             self.name,
-            self.camera_config.get("host"),
-            self.camera_config.get("port", 80),
-            self.camera_config.get("model") or "unknown",
-            self.camera_config.get("auth", "auto"),
+            config.host,
+            config.port,
+            config.model or "unknown",
+            config.auth,
             self.state_path,
             self.backup_dir,
             host,
@@ -215,27 +219,22 @@ class ConsoleServer(ThreadingHTTPServer):
             self.login_failures.pop(address, None)
 
     def make_client(self, user: str, password: str) -> CameraClient:
-        config = self.camera_config
+        config = models.CameraConfig.from_mapping(self.camera_config)
         LOG.info(
             "creating camera client host=%s port=%s model=%s auth=%s "
             "timeout=%s delay=%s",
-            config.get("host"),
-            config.get("port", 80),
-            config.get("model") or "unknown",
-            config.get("auth", "auto"),
-            config.get("timeout", 20.0),
-            config.get("request_delay", 0.0),
+            config.host,
+            config.port,
+            config.model or "unknown",
+            config.auth,
+            config.timeout,
+            config.request_delay,
         )
-        return CameraClient(
-            config["host"],
-            int(config.get("port", 80)),
+        return config.to_client(
             user,
             password,
-            timeout=float(config.get("timeout", 20.0)),
-            auth=str(config.get("auth", "auto")),
-            model=config.get("model") or None,
-            request_delay=float(config.get("request_delay", 0.0)),
             logger=logging.getLogger("amcrest.camera"),
+            client_factory=CameraClient,
         )
 
     def get_session(self) -> Optional[Dict[str, Any]]:

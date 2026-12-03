@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import configfile
 import mask
+import models
 import state
 from camera import CameraError
 
@@ -29,7 +30,12 @@ class MirrorStore:
         self.camera_config = camera_config or {}
         self.backup_dir = Path(backup_dir) if backup_dir else None
         self.ui = bool(ui)
-        self.name = str(self.camera_config.get("host") or "camera")
+        self.name = str(
+            models.CameraConfig.from_mapping(self.camera_config).host or "camera"
+        )
+
+    def _config(self) -> models.CameraConfig:
+        return models.CameraConfig.from_mapping(self.camera_config)
 
     def camera_meta(
         self, client: Optional[Any] = None
@@ -37,10 +43,11 @@ class MirrorStore:
         """Mirror/backup metadata, reusing the model and firmware already known."""
         mirror = self.load_mirror()
         previous = (mirror or {}).get("camera") or {}
-        model = self.camera_config.get("model") or previous.get("model")
-        firmware = (
-            self.camera_config.get("firmware") or previous.get("firmware")
-        )
+        config = self._config()
+        model = config.model or previous.get("model")
+        firmware = previous.get("firmware")
+        if isinstance(self.camera_config, dict):
+            firmware = self.camera_config.get("firmware") or firmware
         if client is not None and (not model or not firmware):
             try:
                 identity = client.identity()
@@ -56,9 +63,9 @@ class MirrorStore:
             except CameraError:
                 pass
         return {
-            "name": self.camera_config.get("host"),
-            "host": self.camera_config.get("host"),
-            "port": int(self.camera_config.get("port", 80)),
+            "name": config.host,
+            "host": config.host,
+            "port": config.port,
             "model": model,
             "firmware": firmware,
         }
@@ -108,7 +115,7 @@ class MirrorStore:
                 values,
                 duplicates=duplicates,
                 stale=stale,
-                model=self.camera_config.get("model") if self.ui else None,
+                model=self._config().model if self.ui else None,
                 ui=self.ui,
                 raw_tables=raw_tables,
                 raw_values=raw_values,
@@ -215,7 +222,7 @@ class MirrorStore:
             client,
             self.camera_meta(),
             self.backup_dir,
-            str(self.camera_config.get("host") or ""),
+            str(self._config().host or ""),
         )
 
     def mirror_meta(

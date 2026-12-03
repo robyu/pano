@@ -39,6 +39,7 @@ import cgi_config
 import configfile
 import credentials
 import mirror_store
+import models
 import schemas
 import state
 from camera import AuthError, CameraClient, CameraError
@@ -610,16 +611,11 @@ def build_client(
     if model and not camera_config.get("model"):
         camera_config["model"] = model
 
-    client = CameraClient(
-        camera_config["host"],
-        int(camera_config.get("port", 80)),
+    client = models.CameraConfig.from_mapping(camera_config).to_client(
         user,
         password,
-        timeout=float(camera_config.get("timeout", 20.0)),
-        auth=str(camera_config.get("auth", "auto")),
-        model=camera_config.get("model") or None,
-        request_delay=float(camera_config.get("request_delay", 0.0)),
         logger=logging.getLogger("amcrest.camera"),
+        client_factory=CameraClient,
     )
     return client, None
 
@@ -683,7 +679,7 @@ def merge_mirror_firmware(
     camera = mirror.get("camera") or {}
     camera["name"] = camera_config.get("host")
     camera["host"] = camera.get("host") or camera_config.get("host")
-    camera["port"] = int(camera_config.get("port", 80))
+    camera["port"] = models.CameraConfig.from_mapping(camera_config).port
     camera["model"] = camera.get("model") or camera_config.get("model")
     camera["firmware"] = version.get("software")
     mirror["camera"] = camera
@@ -1020,13 +1016,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("invalid --ip: {}".format(error), file=sys.stderr)
         return 2
 
-    model = args.model or ""
-    request_delay = args.request_delay
-    if request_delay is None:
-        request_delay = (
-            0.0 if model and "ip2m" not in model.lower() else 1.0
-        )
-
     state_dir = Path(args.state_dir) if args.state_dir else state.DEFAULT_STATE_DIR
     if args.state_file:
         state_path = Path(args.state_file)
@@ -1066,14 +1055,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         return EXIT_UNREACHABLE
 
-    camera_config = {
-        "host": camera_ip,
-        "port": args.camera_port,
-        "auth": args.auth,
-        "model": model or None,
-        "timeout": args.timeout,
-        "request_delay": request_delay,
-    }
+    camera_config = models.CameraConfig.from_args(
+        args, camera_ip
+    ).to_mapping()
 
     if args.noui:
         if args.firmware:
