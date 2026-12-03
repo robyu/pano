@@ -117,3 +117,91 @@ Skipped. The package-layout half (importable `amcrest_console/`, `__main__.py`) 
 ## Commit shape (you commit; nothing is committed by me)
 
 One commit per phase A-F, message like `refactor: extract redact/schedule from camera`. Run the full suite before each commit.
+
+## JS fix plan (post-F)
+
+Goal: apply the same review criteria to `static/app.js` from
+`agent-files/js-assessment.md` without changing the HTTP/JSON contract.
+Each phase is independently shippable and must keep the Python suite green.
+No wire-format changes are intended; any observed change is a bug.
+
+| Phase | Focus | Risk | Touches |
+|---|---|---|---|
+| J1 cleanup | duplicates/dead code | low | `static/app.js` |
+| J2 geometry | index.html guard | low | `static/app.js`, `static/index.html`, `tests/` |
+| J3 async | races, 401, snapshot | med | `static/app.js` |
+| J4 data safety | dirty guards | low | `static/app.js` |
+| J5 a11y/input | keyboard, booleans | low | `static/app.js` |
+| J6 tests | static contracts | low | new `tests/test_static.py` |
+
+### J1 - Remove duplicate/dead JS
+
+- Replace `countCells`/`countRows` with one helper.
+- Replace `updateMirrorInfo`/`formatMirror` with one helper.
+- Add `clearElement(el)` and use it for the repeated DOM-clear loops.
+- Delete `mirrorPath`.
+- Use the cached `clearButton`/`invertButton`/`revertButton` references in
+  their listeners.
+
+Exit checks: `grep -n 'function countRows\|function countCells\|function formatMirror\|function updateMirrorInfo\|mirrorPath' static/app.js`
+shows the intended single definitions; suite green.
+
+### J2 - Geometry single source
+
+- Set both SVG `viewBox` attributes from `COLS`/`ROWS` at startup, or extend
+  `tests/test_geometry.py` to parse `index.html`.
+- Ensure the "all 18 legacy rows" helper text cannot drift silently (derive or
+  note it in the test).
+
+Exit check: `python3 -m unittest discover -s tests`.
+
+### J3 - Async correctness
+
+- Add a request-generation token (or `AbortController`) for
+  `selectConfigSection`/`configReload` and ignore superseded responses.
+- Re-check the active section after the NAS restore poll before rendering.
+- Guard config-apply responses against a section switched mid-flight.
+- Add a timeout/abort to `api()` (except the snapshot path, which has its own).
+- Add a global `401` -> `showLogin()` path.
+- Call `finishSnapshot()` from `load`/`error` only, not immediately after
+  assigning `snapshot.src`.
+- Clear stale motion/config error state on failure paths.
+
+Exit check: manual race smoke (slow camera) plus suite green.
+
+### J4 - Data-loss guards
+
+- Confirm before `selectConfigSection` discards unsaved changes, before
+  `configReload`, and before `loadMotion` replaces a dirty mask.
+- Add a `beforeunload` prompt when the mask or config is dirty.
+- Reset edit state on logout.
+
+Exit check: manual: edit -> switch/reload/logout prompts; suite green.
+
+### J5 - Accessibility and input normalization
+
+- Share Home/End/Arrow keyboard handling between the view tabs and mask tabs.
+- Normalize `1`/`0` (and empty select values) so initial render does not mark
+  fields dirty.
+- Keep `aria-selected`, `tabindex`, and panel `hidden` in sync in one helper.
+
+Exit check: keyboard-only tab walk; suite green.
+
+### J6 - Static contract tests
+
+Add `tests/test_static.py`:
+
+- extract `document.getElementById("...")` ids from `static/app.js` and assert
+  each id exists in `static/index.html`;
+- assert every `viewBox="0 0 C R"` in `index.html` matches
+  `mask.COLS`/`mask.ROWS`.
+
+Exit check: `python3 -m unittest discover -s tests`.
+
+### Deferred
+
+- Splitting `app.js` into ES modules (`api`, `busy`, `auth`, `motion`,
+  `regions`, `config`) and adding ESLint/Prettier. Do after J1-J6 so the
+  mechanical work lands first.
+- Removing or documenting the unused `GET /api/state` endpoint.
+
