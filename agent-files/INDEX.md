@@ -6,7 +6,6 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 ## Top-level
 * AGENTS.md - agent instructions (DOIT, HEY, self-documentation protocols)
 * README.md - project readme
-* update-docker-2026.md - plan to modernize the three Dockerfiles (pano/lighttpd/vsftpd)
 * docker-compose.yml - compose file wiring the pano/lighttpd/vsftpd stacks; pano config is bind-mounted read-only
 * docker-compose-build.sh - build images via Compose v2 (`pano_compose`)
 * docker-compose-pull.sh - pull images via compose
@@ -20,6 +19,9 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 ## agent-files/
 * agent-files/INDEX.md - this catalog
 * agent-files/LOG.md - change log for agent-files
+* agent-files/TODO.md - consolidated open TODO/verification items (live Record
+  write, 943B fractional FPS, RPC2 table shapes, NAS TimeOut units, connection
+  stability), each linking back to its source doc
 * agent-files/amcrest-plugin.md - Amcrest/Dahua NPMedia browser plugin: packaging,
   NPAPI/Cocoa glue, JS API, SDK layers, Firefox 51 requirement, macOS 26 failure
 * agent-files/amcrest-modern-access.md - plan for replacing the plugin on ARM Mac:
@@ -265,4 +267,5 @@ Documentation screenshot/photos used by README: Panopticon jpegs, cam-mount-0,
 
 ## Excluded from index
 * `*~` backup files
+* `#…#` editor autosave files (e.g. agent-files/#amcrest-config-reference.md#)
 * pano/__pycache__/*.pyc bytecode

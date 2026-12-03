@@ -524,13 +524,14 @@ def _general_spec(key: str) -> Dict[str, Any]:
         return _spec(
             "number",
             "Attempts before lockout",
-            minimum=1,
+            minimum=3,
             maximum=10,
             group="Login lockout",
             dangerous=True,
             help_text=(
-                "Failed logins allowed before the camera locks out. The "
-                "IP3M-943B web UI clamps this to 3-10."
+                "Failed logins allowed before the camera locks out. Must be "
+                "between 3 and 10; the camera rejects General writes when it "
+                "is outside this range."
             ),
         )
     if key == "General.LoginFailLockTime":

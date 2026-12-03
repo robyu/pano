@@ -436,6 +436,38 @@ class BatchModeTests(LoggingTestCase):
             self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
         )
 
+    def test_write_rejects_lockout_enable_when_live_times_out_of_range(self):
+        self.client.sections["General"]["General.LockLoginTimes"] = "30"
+        sections = test_configfile.base_sections()
+        del sections["General"]["General.LockLoginTimes"]
+        sections["General"]["General.LockLoginEnable"] = "false"
+        path = self.write_document(sections)
+        rc, _server = self.run_console(
+            ["--noui", "--config", "write", "--config-file", str(path)]
+        )
+        self.assertEqual(rc, 9)
+        self.assertEqual(self.client.writes, [])
+        self.assertFalse(
+            self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
+        )
+
+    def test_write_allows_lockout_enable_with_in_range_times(self):
+        self.client.sections["General"]["General.LockLoginTimes"] = "30"
+        sections = test_configfile.base_sections()
+        sections["General"]["General.LockLoginTimes"] = "10"
+        sections["General"]["General.LockLoginEnable"] = "false"
+        path = self.write_document(sections)
+        rc, _server = self.run_console(
+            ["--noui", "--config", "write", "--config-file", str(path)]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.client.sections["General"]["General.LockLoginEnable"], "false"
+        )
+        self.assertEqual(
+            self.client.sections["General"]["General.LockLoginTimes"], "10"
+        )
+
     def test_write_aborts_when_the_file_has_no_network_section(self):
         doc = test_configfile.document()
         del doc["sections"]["Network"]
@@ -662,6 +694,65 @@ class SingleItemModeTests(LoggingTestCase):
         self.assertEqual(self.client.writes, [])
         self.assertFalse(
             self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
+        )
+
+    def test_set_lock_login_times_rejects_out_of_range(self):
+        for value in ("2", "11"):
+            rc, _server = self.run_console(
+                ["--noui", "--set", "General.LockLoginTimes=" + value]
+            )
+            self.assertEqual(rc, 9)
+        self.assertEqual(self.client.writes, [])
+        self.assertFalse(
+            self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
+        )
+
+    def test_set_lock_login_times_accepts_bounds(self):
+        for value in ("3", "10"):
+            self.client.sections["General"]["General.LockLoginTimes"] = "5"
+            rc, _server = self.run_console(
+                ["--noui", "--set", "General.LockLoginTimes=" + value]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                self.client.sections["General"]["General.LockLoginTimes"],
+                value,
+            )
+
+    def test_set_lock_login_enable_rejects_out_of_range_times(self):
+        for times in ("2", "30"):
+            self.client.sections["General"]["General.LockLoginTimes"] = times
+            rc, _server = self.run_console(
+                ["--noui", "--set", "General.LockLoginEnable=false"]
+            )
+            self.assertEqual(rc, 9)
+        self.assertEqual(self.client.writes, [])
+        self.assertFalse(
+            self.backup_dir.exists() and list(self.backup_dir.glob("*.json"))
+        )
+
+    def test_set_lock_login_enable_dry_run_rejects_out_of_range_times(self):
+        self.client.sections["General"]["General.LockLoginTimes"] = "30"
+        rc, _server = self.run_console(
+            [
+                "--noui",
+                "--set",
+                "General.LockLoginEnable=false",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(rc, 9)
+        self.assertEqual(self.client.writes, [])
+
+    def test_set_lock_login_enable_accepts_in_range_times(self):
+        self.client.sections["General"]["General.LockLoginTimes"] = "10"
+        rc, _server = self.run_console(
+            ["--noui", "--set", "General.LockLoginEnable=false"]
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.client.writes,
+            [("General", {"General.LockLoginEnable": "false"})],
         )
 
     def test_set_snapshot_interval_accepts_seconds(self):

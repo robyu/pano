@@ -66,7 +66,7 @@ class SectionTests(unittest.TestCase):
         self.assertEqual(fields["General.MachineName"]["type"], "text")
         self.assertEqual(fields["General.LockLoginEnable"]["type"], "boolean")
         self.assertEqual(fields["General.LockLoginTimes"]["type"], "number")
-        self.assertEqual(fields["General.LockLoginTimes"]["min"], 1)
+        self.assertEqual(fields["General.LockLoginTimes"]["min"], 3)
         self.assertEqual(fields["General.LockLoginTimes"]["max"], 10)
         self.assertTrue(fields["General.LockLoginTimes"]["dangerous"])
 

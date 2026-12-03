@@ -54,6 +54,8 @@ EXIT_KEY = 9
 
 DEFAULT_BIND = "0.0.0.0"
 DEFAULT_PORT = 8765
+LOCK_LOGIN_TIMES_MIN = 3
+LOCK_LOGIN_TIMES_MAX = 10
 
 
 EPILOG = """\
@@ -550,6 +552,15 @@ def batch_config_write(
     for item in plan_errors:
         print("Error: {}: {}".format(item["section"], item["error"]), file=sys.stderr)
 
+    for plan in plans:
+        if plan["name"] == "General":
+            error = general_lockout_error(
+                "General", plan["live"]["values"], plan["changes"]
+            )
+            if error:
+                print(error, file=sys.stderr)
+                return EXIT_KEY
+
     general_keys = sorted(
         key
         for plan in plans
@@ -746,6 +757,47 @@ def merge_mirror_firmware(
     return mirror
 
 
+def general_lockout_error(
+    section_name: str,
+    live_values: Dict[str, str],
+    changes: Dict[str, str],
+) -> Optional[str]:
+    """Return an error when a General lockout change is outside 3..10."""
+    if section_name != "General":
+        return None
+    times_key = "General.LockLoginTimes"
+    enable_key = "General.LockLoginEnable"
+    if times_key not in changes and enable_key not in changes:
+        return None
+    effective = cgi_config.apply_changes(section_name, live_values, changes)
+    raw_times = effective.get(times_key)
+    try:
+        times = int(str(raw_times).strip(), 10)
+    except (TypeError, ValueError):
+        return "{} must be an integer between {} and {}".format(
+            times_key, LOCK_LOGIN_TIMES_MIN, LOCK_LOGIN_TIMES_MAX
+        )
+    if LOCK_LOGIN_TIMES_MIN <= times <= LOCK_LOGIN_TIMES_MAX:
+        return None
+    if enable_key in changes and times_key not in changes:
+        return (
+            "cannot change {}: camera reports {}={}, outside {}-{}; "
+            "set {} to {}-{} first"
+        ).format(
+            enable_key,
+            times_key,
+            times,
+            LOCK_LOGIN_TIMES_MIN,
+            LOCK_LOGIN_TIMES_MAX,
+            times_key,
+            LOCK_LOGIN_TIMES_MIN,
+            LOCK_LOGIN_TIMES_MAX,
+        )
+    return "{} must be between {} and {}".format(
+        times_key, LOCK_LOGIN_TIMES_MIN, LOCK_LOGIN_TIMES_MAX
+    )
+
+
 def get_config_item(client: CameraClient, key: str) -> int:
     """Print one configuration item; secrets are returned in cleartext."""
     try:
@@ -834,6 +886,11 @@ def set_config_item(
             save_mirror(state_path, meta, configuration)
             print("Mirror: {}".format(state_path))
         return EXIT_OK
+
+    error = general_lockout_error(section_name, section["values"], changes)
+    if error:
+        print(error, file=sys.stderr)
+        return EXIT_KEY
 
     current = section["values"].get(key)
     wanted = changes[key]
