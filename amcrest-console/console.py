@@ -35,8 +35,8 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cgi_config
-import configfile
+import config_codec
+import config_document
 import credentials
 import mirror_store
 import models
@@ -402,7 +402,7 @@ def batch_config_read(
 
     if store.state_path:
         configuration = {
-            configfile.configuration_key(name): payload
+            config_document.configuration_key(name): payload
             for name, payload in sections.items()
         }
         store.save_configuration(configuration)
@@ -418,7 +418,7 @@ def batch_config_read(
     print("Config file: {}".format(config_path))
     print(
         "Sections: {} ({} keys)".format(
-            ", ".join(configfile.ordered_sections(sections)) or "(none)", keys
+            ", ".join(config_document.ordered_sections(sections)) or "(none)", keys
         )
     )
     if include_secrets:
@@ -442,13 +442,13 @@ def batch_config_write(
 ) -> int:
     store = mirror_store.MirrorStore(state_path, meta, backup_dir)
     try:
-        doc = configfile.load_document(config_path)
-    except configfile.ConfigFileError as error:
+        doc = config_document.load_document(config_path)
+    except config_document.ConfigFileError as error:
         print(str(error), file=sys.stderr)
         return EXIT_CONFIG_FILE
 
     sections = doc.get("sections") or {}
-    file_network = sections.get(configfile.NETWORK_SECTION)
+    file_network = sections.get(config_document.NETWORK_SECTION)
     if not isinstance(file_network, dict):
         print(
             "{}: no Network section; the camera's network settings cannot be "
@@ -458,7 +458,7 @@ def batch_config_write(
         return EXIT_CONFIG_FILE
 
     try:
-        live_network = client.get_section(configfile.NETWORK_SECTION)
+        live_network = client.get_section(config_document.NETWORK_SECTION)
     except CameraError as error:
         print(
             "cannot read the camera's Network section: {}".format(error),
@@ -466,7 +466,7 @@ def batch_config_write(
         )
         return EXIT_WRITE
 
-    mismatches = configfile.network_mismatches(
+    mismatches = config_document.network_mismatches(
         live_network["values"], file_network.get("values") or {}
     )
     if mismatches:
@@ -474,7 +474,7 @@ def batch_config_write(
             "The camera's Network settings differ from {}.".format(config_path),
             file=sys.stderr,
         )
-        print(configfile.format_mismatches(mismatches), file=sys.stderr)
+        print(config_document.format_mismatches(mismatches), file=sys.stderr)
         print(
             "Network changes must be made interactively: run the console "
             "without --noui and use the Configuration tab.",
@@ -490,7 +490,7 @@ def batch_config_write(
         )
     )
 
-    plans, plan_errors = configfile.plan_writes(client, doc)
+    plans, plan_errors = config_document.plan_writes(client, doc)
     for item in plan_errors:
         print("Error: {}: {}".format(item["section"], item["error"]), file=sys.stderr)
 
@@ -540,7 +540,7 @@ def batch_config_write(
         return EXIT_WRITE
     print("Backup: {}".format(backup_path))
 
-    report = configfile.apply_document(client, doc, backup_path=backup_path)
+    report = config_document.apply_document(client, doc, backup_path=backup_path)
     for item in report["errors"]:
         print("Error: {}: {}".format(item["section"], item["error"]), file=sys.stderr)
 
@@ -548,8 +548,8 @@ def batch_config_write(
     for result in report["results"]:
         name = result["name"]
         values = result.get("values") or {}
-        configuration[configfile.configuration_key(name)] = (
-            configfile.section_payload(
+        configuration[config_document.configuration_key(name)] = (
+            config_document.section_payload(
                 name,
                 values,
                 duplicates=result.get("duplicates"),
@@ -571,7 +571,7 @@ def batch_config_write(
         elif result.get("mismatches"):
             print(
                 "{}: verification failed:\n{}".format(
-                    name, configfile.format_mismatches(result["mismatches"])
+                    name, config_document.format_mismatches(result["mismatches"])
                 )
             )
         else:
@@ -586,7 +586,7 @@ def batch_config_write(
         )
         print("Mirror: {}".format(store.state_path))
 
-    changed = configfile.changed_results(report["results"])
+    changed = config_document.changed_results(report["results"])
     print(
         "Sections changed: {} of {}".format(
             len(changed), len(report["results"])
@@ -699,7 +699,7 @@ def general_lockout_error(
     enable_key = "General.LockLoginEnable"
     if times_key not in changes and enable_key not in changes:
         return None
-    effective = cgi_config.apply_changes(section_name, live_values, changes)
+    effective = config_codec.apply_changes(section_name, live_values, changes)
     raw_times = effective.get(times_key)
     try:
         times = int(str(raw_times).strip(), 10)
@@ -770,7 +770,7 @@ def set_config_item(
     except schemas.SchemaError as error:
         print(str(error), file=sys.stderr)
         return EXIT_KEY
-    if section_name == configfile.NETWORK_SECTION and not allow_network:
+    if section_name == config_document.NETWORK_SECTION and not allow_network:
         print(
             "Network changes must be made interactively: run the console "
             "without --noui, or pass --allow-network to override.",
@@ -794,10 +794,10 @@ def set_config_item(
         )
         return EXIT_WRITE
     try:
-        changes = cgi_config.diff_changes(
+        changes = config_codec.diff_changes(
             section_name, section["values"], {key: value}, display=True
         )
-    except cgi_config.ConfigError as error:
+    except config_codec.ConfigError as error:
         print(str(error), file=sys.stderr)
         return EXIT_KEY
 
@@ -844,7 +844,7 @@ def set_config_item(
         print("Backup: {}".format(backup_path))
 
     try:
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             section_name,
             changes,
@@ -879,7 +879,7 @@ def set_config_item(
     if result["mismatches"]:
         print(
             "{}: verification failed:\n{}".format(
-                section_name, configfile.format_mismatches(result["mismatches"])
+                section_name, config_document.format_mismatches(result["mismatches"])
             ),
             file=sys.stderr,
         )
@@ -1025,7 +1025,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     config_path = (
         Path(args.config_file)
         if args.config_file
-        else configfile.document_path(state_dir, camera_ip)
+        else config_document.document_path(state_dir, camera_ip)
     )
 
     log_path = (

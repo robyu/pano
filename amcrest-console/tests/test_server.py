@@ -510,7 +510,7 @@ class ServerTestCase(unittest.TestCase):
         self.thread.start()
         for target, name in (
             ("camera.NAS_WRITE_RETRY_DELAY", 0),
-            ("configfile.NAS_VERIFY_RETRY_DELAY", 0),
+            ("config_document.NAS_VERIFY_RETRY_DELAY", 0),
         ):
             patcher = mock.patch(target, name)
             patcher.start()

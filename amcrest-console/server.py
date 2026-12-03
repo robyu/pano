@@ -32,8 +32,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-import cgi_config
-import configfile
+import config_codec
+import config_document
 import mask
 import mirror_store
 import models
@@ -320,7 +320,7 @@ class ConsoleServer(ThreadingHTTPServer):
 
     @staticmethod
     def configuration_key(name: str) -> str:
-        return configfile.configuration_key(name)
+        return config_document.configuration_key(name)
 
     def config_section(
         self,
@@ -331,7 +331,7 @@ class ConsoleServer(ThreadingHTTPServer):
         raw_tables: Optional[Dict[str, Any]] = None,
         raw_values: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        return configfile.section_payload(
+        return config_document.section_payload(
             name,
             values,
             duplicates=duplicates,
@@ -387,7 +387,7 @@ class ConsoleServer(ThreadingHTTPServer):
             return cache
         LOG.info("NAS suspend start keys=%s", cache["changed"])
         try:
-            result = configfile.write_and_verify(
+            result = config_document.write_and_verify(
                 client, "NAS", changes, live["values"], log=LOG
             )
         except CameraError as error:
@@ -438,14 +438,14 @@ class ConsoleServer(ThreadingHTTPServer):
             # Diff only the slots we changed. Diffing the whole section would
             # validate unused rows too, and the camera reports empty Address/
             # Directory for those, which the schema rejects as empty text.
-            changes = cgi_config.diff_changes("NAS", live["values"], target)
+            changes = config_codec.diff_changes("NAS", live["values"], target)
             if not changes:
                 LOG.info("NAS restore skipped: original state already present")
                 return outcome
-            result = configfile.write_and_verify(
+            result = config_document.write_and_verify(
                 client, "NAS", changes, live["values"], log=LOG
             )
-        except (CameraError, cgi_config.ConfigError) as error:
+        except (CameraError, config_codec.ConfigError) as error:
             outcome["error"] = str(error)
             LOG.warning(
                 "NAS restore failed keys=%s: %s", changed, error
@@ -572,7 +572,7 @@ class ConsoleServer(ThreadingHTTPServer):
     def read_sections(
         self, client: CameraClient
     ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
-        return configfile.read_sections(client)
+        return config_document.read_sections(client)
 
     def backup_document(
         self, client: CameraClient, use_mirror: bool = True
@@ -1102,10 +1102,10 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         LOG.info("config apply request start name=%s", name)
         lock = (
             self.server.nas_lock
-            if name == configfile.NAS_SECTION
+            if name == config_document.NAS_SECTION
             else None
         )
-        result = configfile.apply_section(
+        result = config_document.apply_section(
             client,
             name,
             changes,

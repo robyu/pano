@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import configfile
+import config_document
 import schemas
 import state
 from camera import CameraError
@@ -158,7 +158,7 @@ def document(sections=None, **overrides):
     doc = state.new_backup(
         {"name": "cam-test", "host": "192.168.2.10", "port": 80},
         {
-            name: configfile.section_payload(name, values)
+            name: config_document.section_payload(name, values)
             for name, values in (sections or base_sections()).items()
         },
     )
@@ -168,7 +168,7 @@ def document(sections=None, **overrides):
 
 class SectionPayloadTests(unittest.TestCase):
     def test_redacts_secrets_by_default(self):
-        payload = configfile.section_payload(
+        payload = config_document.section_payload(
             "NAS", {"NAS[0].Password": "ftppass", "NAS[0].Address": "1.2.3.4"}
         )
         self.assertEqual(payload["values"]["NAS[0].Password"], "<redacted>")
@@ -176,7 +176,7 @@ class SectionPayloadTests(unittest.TestCase):
         self.assertEqual(payload["redacted"], ["NAS[0].Password"])
 
     def test_include_secrets_keeps_values(self):
-        payload = configfile.section_payload(
+        payload = config_document.section_payload(
             "NAS",
             {"NAS[0].Password": "ftppass"},
             include_secrets=True,
@@ -185,11 +185,11 @@ class SectionPayloadTests(unittest.TestCase):
         self.assertEqual(payload["redacted"], [])
 
     def test_configuration_key_for_motion(self):
-        self.assertEqual(configfile.configuration_key("MotionDetect"), "MotionDetectConfig")
-        self.assertEqual(configfile.configuration_key("Network"), "Network")
+        self.assertEqual(config_document.configuration_key("MotionDetect"), "MotionDetectConfig")
+        self.assertEqual(config_document.configuration_key("Network"), "Network")
 
     def test_raw_tables_are_included_and_sanitized(self):
-        payload = configfile.section_payload(
+        payload = config_document.section_payload(
             "StorageSchedule",
             base_sections()["StorageSchedule"],
             raw_tables={
@@ -215,7 +215,7 @@ class SectionPayloadTests(unittest.TestCase):
 class ReadTests(unittest.TestCase):
     def test_read_sections_covers_every_allowlisted_section(self):
         client = FakeClient()
-        sections, errors = configfile.read_sections(client)
+        sections, errors = config_document.read_sections(client)
         self.assertEqual(errors, [])
         self.assertEqual(sorted(sections), sorted(schemas.SECTIONS))
 
@@ -237,7 +237,7 @@ class ReadTests(unittest.TestCase):
             return section
 
         with mock.patch.object(client, "get_section", side_effect=get_section):
-            sections, _errors = configfile.read_sections(client)
+            sections, _errors = config_document.read_sections(client)
         self.assertIn("raw_tables", sections["StorageSchedule"])
         self.assertEqual(
             sections["StorageSchedule"]["raw_tables"]["Record"][0][
@@ -255,7 +255,7 @@ class ReadTests(unittest.TestCase):
     def test_read_sections_records_errors(self):
         client = FakeClient()
         client.failing_reads.add("Encode")
-        sections, errors = configfile.read_sections(client)
+        sections, errors = config_document.read_sections(client)
         self.assertNotIn("Encode", sections)
         self.assertEqual([item["section"] for item in errors], ["Encode"])
 
@@ -264,12 +264,12 @@ class ReadTests(unittest.TestCase):
         client.failing_reads.add("NTP")
         mirror = {
             "configuration": {
-                "NTP": configfile.section_payload(
+                "NTP": config_document.section_payload(
                     "NTP", {"NTP.Address": "old.example"}
                 )
             }
         }
-        doc, errors = configfile.read_document(
+        doc, errors = config_document.read_document(
             client, {"name": "cam-test"}, mirror=mirror
         )
         self.assertFalse(doc["complete"])
@@ -281,7 +281,7 @@ class ReadTests(unittest.TestCase):
 
     def test_include_secrets_flows_into_the_document(self):
         client = FakeClient()
-        doc, _errors = configfile.read_document(
+        doc, _errors = config_document.read_document(
             client, {"name": "cam-test"}, include_secrets=True
         )
         self.assertEqual(
@@ -293,7 +293,7 @@ class BackupTests(unittest.TestCase):
     def test_write_backup_writes_a_complete_document(self):
         client = FakeClient()
         with tempfile.TemporaryDirectory() as tmp:
-            path, doc = configfile.write_backup(
+            path, doc = config_document.write_backup(
                 client,
                 {"name": "192.168.2.10", "host": "192.168.2.10", "port": 80},
                 Path(tmp),
@@ -308,7 +308,7 @@ class BackupTests(unittest.TestCase):
         client.failing_reads.add("NTP")
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(CameraError):
-                configfile.write_backup(
+                config_document.write_backup(
                     client, {"name": "1.2.3.4"}, Path(tmp), "1.2.3.4"
                 )
 
@@ -321,37 +321,37 @@ class LoadDocumentTests(unittest.TestCase):
         return path
 
     def test_missing_file(self):
-        with self.assertRaises(configfile.ConfigFileError):
-            configfile.load_document(Path("/nonexistent/config-x.json"))
+        with self.assertRaises(config_document.ConfigFileError):
+            config_document.load_document(Path("/nonexistent/config-x.json"))
 
     def test_invalid_json(self):
-        with self.assertRaises(configfile.ConfigFileError):
-            configfile.load_document(self.write("{not json"))
+        with self.assertRaises(config_document.ConfigFileError):
+            config_document.load_document(self.write("{not json"))
 
     def test_wrong_kind(self):
         path = self.write(json.dumps({"kind": "other", "schema_version": 1}))
-        with self.assertRaises(configfile.ConfigFileError):
-            configfile.load_document(path)
+        with self.assertRaises(config_document.ConfigFileError):
+            config_document.load_document(path)
 
     def test_unsupported_schema(self):
         path = self.write(
             json.dumps({"kind": state.BACKUP_KIND, "schema_version": 99})
         )
-        with self.assertRaises(configfile.ConfigFileError):
-            configfile.load_document(path)
+        with self.assertRaises(config_document.ConfigFileError):
+            config_document.load_document(path)
 
     def test_missing_sections(self):
         path = self.write(
             json.dumps({"kind": state.BACKUP_KIND, "schema_version": 1})
         )
-        with self.assertRaises(configfile.ConfigFileError):
-            configfile.load_document(path)
+        with self.assertRaises(config_document.ConfigFileError):
+            config_document.load_document(path)
 
     def test_valid_document(self):
         doc = document()
         path = self.write(json.dumps(doc))
         self.assertEqual(
-            configfile.load_document(path)["sections"].keys(),
+            config_document.load_document(path)["sections"].keys(),
             doc["sections"].keys(),
         )
 
@@ -364,7 +364,7 @@ class NetworkGuardTests(unittest.TestCase):
             "Network.eth2.IPAddress": "192.168.2.121",
         }
         self.assertEqual(
-            configfile.writable_values("Network", values),
+            config_document.writable_values("Network", values),
             {"Network.eth2.IPAddress": "192.168.2.121"},
         )
 
@@ -373,13 +373,13 @@ class NetworkGuardTests(unittest.TestCase):
 
     def test_identical_networks_have_no_mismatches(self):
         self.assertEqual(
-            configfile.network_mismatches(self.live, dict(self.live)), {}
+            config_document.network_mismatches(self.live, dict(self.live)), {}
         )
 
     def test_changed_address_is_reported(self):
         target = dict(self.live)
         target["Network.eth0.IPAddress"] = "192.168.2.99"
-        mismatches = configfile.network_mismatches(self.live, target)
+        mismatches = config_document.network_mismatches(self.live, target)
         self.assertEqual(list(mismatches), ["Network.eth0.IPAddress"])
         self.assertEqual(
             mismatches["Network.eth0.IPAddress"],
@@ -390,7 +390,7 @@ class NetworkGuardTests(unittest.TestCase):
         target = dict(self.live)
         del target["Network.eth0.DefaultGateway"]
         target["Network.eth1.IPAddress"] = "10.0.0.5"
-        mismatches = configfile.network_mismatches(self.live, target)
+        mismatches = config_document.network_mismatches(self.live, target)
         self.assertEqual(
             sorted(mismatches),
             ["Network.eth0.DefaultGateway", "Network.eth1.IPAddress"],
@@ -405,9 +405,9 @@ class NetworkGuardTests(unittest.TestCase):
         target = dict(live)
         target["Network.Password"] = "two"
         with mock.patch(
-            "configfile.schemas.field_spec", return_value={"secret": True}
+            "config_document.schemas.field_spec", return_value={"secret": True}
         ):
-            mismatches = configfile.network_mismatches(live, target)
+            mismatches = config_document.network_mismatches(live, target)
         self.assertEqual(
             mismatches["Network.Password"],
             {"camera": "<redacted>", "file": "<redacted>"},
@@ -416,8 +416,8 @@ class NetworkGuardTests(unittest.TestCase):
     def test_format_mismatches_lists_keys(self):
         target = dict(self.live)
         target["Network.Hostname"] = "other"
-        text = configfile.format_mismatches(
-            configfile.network_mismatches(self.live, target)
+        text = config_document.format_mismatches(
+            config_document.network_mismatches(self.live, target)
         )
         self.assertIn("Network.Hostname", text)
         self.assertIn("other", text)
@@ -426,7 +426,7 @@ class NetworkGuardTests(unittest.TestCase):
 class PlanTests(unittest.TestCase):
     def test_skips_network_only(self):
         client = FakeClient()
-        plans, errors = configfile.plan_writes(client, document())
+        plans, errors = config_document.plan_writes(client, document())
         self.assertEqual(errors, [])
         self.assertEqual(
             [plan["name"] for plan in plans],
@@ -441,7 +441,7 @@ class PlanTests(unittest.TestCase):
         sections["General"]["General.LocalNo"] = "9"
         doc = document(sections)
         doc["sections"]["General"]["values"] = sections["General"]
-        plans, errors = configfile.plan_writes(client, doc)
+        plans, errors = config_document.plan_writes(client, doc)
         self.assertEqual(errors, [])
         general = [plan for plan in plans if plan["name"] == "General"][0]
         self.assertEqual(
@@ -450,7 +450,7 @@ class PlanTests(unittest.TestCase):
 
     def test_no_changes_when_file_matches_camera(self):
         client = FakeClient()
-        plans, _errors = configfile.plan_writes(client, document())
+        plans, _errors = config_document.plan_writes(client, document())
         self.assertTrue(all(not plan["changes"] for plan in plans))
 
     def test_changes_are_normalized_and_non_writable_keys_dropped(self):
@@ -464,7 +464,7 @@ class PlanTests(unittest.TestCase):
         # section_payload sanitizes; build the doc from raw values instead
         doc["sections"]["NTP"]["values"] = sections["NTP"]
         doc["sections"]["MotionDetect"]["values"] = sections["MotionDetect"]
-        plans, errors = configfile.plan_writes(client, doc)
+        plans, errors = config_document.plan_writes(client, doc)
         self.assertEqual(errors, [])
         by_name = {plan["name"]: plan["changes"] for plan in plans}
         self.assertEqual(by_name["NTP"]["NTP.Address"], "time.example")
@@ -480,7 +480,7 @@ class PlanTests(unittest.TestCase):
             return section
 
         client.get_section = duplicate
-        _plans, errors = configfile.plan_writes(client, document())
+        _plans, errors = config_document.plan_writes(client, document())
         self.assertTrue(
             all("duplicate" in item["error"] for item in errors)
         )
@@ -491,14 +491,14 @@ class PlanTests(unittest.TestCase):
         sections["NTP"]["NTP.Nonsense"] = "x"
         doc = document()
         doc["sections"]["NTP"]["values"] = sections["NTP"]
-        _plans, errors = configfile.plan_writes(client, doc)
+        _plans, errors = config_document.plan_writes(client, doc)
         self.assertEqual(errors, [])
 
 
 class WriteAndVerifyTests(unittest.TestCase):
     def test_successful_write_is_verified(self):
         client = FakeClient()
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client, "NTP", {"NTP.Address": "time.example"}, client.sections["NTP"]
         )
         self.assertTrue(result["verified"])
@@ -520,7 +520,7 @@ class WriteAndVerifyTests(unittest.TestCase):
             return section
 
         with mock.patch.object(client, "get_section", side_effect=get_section):
-            result = configfile.write_and_verify(
+            result = config_document.write_and_verify(
                 client,
                 "StorageSchedule",
                 {"StorageSchedule.Recording.Motion": "false"},
@@ -536,13 +536,13 @@ class WriteAndVerifyTests(unittest.TestCase):
         client = FakeClient()
         client.reject_writes.add("NTP")
         with self.assertRaises(CameraError):
-            configfile.write_and_verify(
+            config_document.write_and_verify(
                 client, "NTP", {"NTP.Address": "x"}, client.sections["NTP"]
             )
 
     def test_verification_failure_reports_mismatches(self):
         client = FakeClient()
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "NTP",
             {"NTP.Address": "time.example"},
@@ -550,7 +550,7 @@ class WriteAndVerifyTests(unittest.TestCase):
         )
         client.sections["NTP"]["NTP.Address"] = "something.else"
         client.writes.clear()
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "NTP",
             {"NTP.Port": "1230"},
@@ -564,7 +564,7 @@ class WriteAndVerifyTests(unittest.TestCase):
 
     def test_motion_detect_uses_the_mask_safe_writer(self):
         client = FakeClient()
-        configfile.write_and_verify(
+        config_document.write_and_verify(
             client,
             "MotionDetect",
             {"MotionDetect[0].Level": "5"},
@@ -576,7 +576,7 @@ class WriteAndVerifyTests(unittest.TestCase):
     def test_dangerous_network_write_reports_disconnect(self):
         client = FakeClient()
         client.disconnect_after_network_write = True
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "Network",
             {"Network.eth0.IPAddress": "192.168.2.99"},
@@ -592,15 +592,15 @@ class WriteAndVerifyTests(unittest.TestCase):
         client = FakeClient()
         client.failing_reads.add("NTP")
         with self.assertRaises(CameraError):
-            configfile.write_and_verify(
+            config_document.write_and_verify(
                 client, "NTP", {"NTP.Address": "x"}, client.sections["NTP"]
             )
 
     def test_secret_mismatch_is_redacted(self):
         client = FakeClient()
         client.ignore_writes = True
-        with mock.patch.object(configfile, "NAS_VERIFY_RETRY_DELAY", 0):
-            result = configfile.write_and_verify(
+        with mock.patch.object(config_document, "NAS_VERIFY_RETRY_DELAY", 0):
+            result = config_document.write_and_verify(
                 client,
                 "NAS",
                 {"NAS[0].Password": "newpass"},
@@ -631,8 +631,8 @@ class WriteAndVerifyTests(unittest.TestCase):
             return real_get_section(name)
 
         client.get_section = get_section
-        with mock.patch.object(configfile, "NAS_VERIFY_RETRY_DELAY", 0):
-            result = configfile.write_and_verify(
+        with mock.patch.object(config_document, "NAS_VERIFY_RETRY_DELAY", 0):
+            result = config_document.write_and_verify(
                 client,
                 "NAS",
                 {"NAS[0].Enable": "false"},
@@ -643,7 +643,7 @@ class WriteAndVerifyTests(unittest.TestCase):
 
     def test_no_mismatch_when_the_camera_accepts_a_secret(self):
         client = FakeClient()
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "NAS",
             {"NAS[0].Password": "newpass"},
@@ -657,7 +657,7 @@ class WriteAndVerifyTests(unittest.TestCase):
         client = FakeClient()
         client.sections["Encode"] = {key: "0.200000"}
         client.ignore_writes = True
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "Encode",
             {key: "0.2"},
@@ -671,7 +671,7 @@ class WriteAndVerifyTests(unittest.TestCase):
         client = FakeClient()
         client.sections["Encode"] = {key: "0.25"}
         client.ignore_writes = True
-        result = configfile.write_and_verify(
+        result = config_document.write_and_verify(
             client,
             "Encode",
             {key: "0.2"},
@@ -684,7 +684,7 @@ class WriteAndVerifyTests(unittest.TestCase):
 class ApplyDocumentTests(unittest.TestCase):
     def test_matching_file_writes_nothing(self):
         client = FakeClient()
-        report = configfile.apply_document(client, document())
+        report = config_document.apply_document(client, document())
         self.assertEqual(client.writes, [])
         self.assertEqual(client.motion_writes, [])
         self.assertFalse(report["changed"])
@@ -696,12 +696,12 @@ class ApplyDocumentTests(unittest.TestCase):
         sections["NTP"]["NTP.Address"] = "time.example"
         doc = document()
         doc["sections"]["NTP"]["values"] = sections["NTP"]
-        report = configfile.apply_document(client, doc)
+        report = config_document.apply_document(client, doc)
         self.assertTrue(report["changed"])
         self.assertTrue(report["verified"])
         self.assertEqual(client.writes, [("NTP", {"NTP.Address": "time.example"})])
         self.assertEqual(
-            [item["name"] for item in configfile.changed_results(report["results"])],
+            [item["name"] for item in config_document.changed_results(report["results"])],
             ["NTP"],
         )
         ntp = [r for r in report["results"] if r["name"] == "NTP"][0]
@@ -715,7 +715,7 @@ class ApplyDocumentTests(unittest.TestCase):
         doc["sections"]["StorageSchedule"]["values"] = sections[
             "StorageSchedule"
         ]
-        report = configfile.apply_document(client, doc)
+        report = config_document.apply_document(client, doc)
         self.assertTrue(report["changed"])
         self.assertTrue(report["verified"])
         self.assertEqual(
@@ -741,7 +741,7 @@ class ApplyDocumentTests(unittest.TestCase):
         doc["sections"]["NTP"]["values"] = sections["NTP"]
         doc["sections"]["Encode"]["values"] = sections["Encode"]
         client.reject_writes.add("NTP")
-        report = configfile.apply_document(client, doc)
+        report = config_document.apply_document(client, doc)
         self.assertTrue(report["aborted"])
         self.assertFalse(report["verified"])
         self.assertEqual(client.writes, [("NTP", {"NTP.Address": "time.example"})])
@@ -750,11 +750,11 @@ class ApplyDocumentTests(unittest.TestCase):
 
 class DocumentPathTests(unittest.TestCase):
     def test_default_config_file_path(self):
-        path = configfile.document_path(Path("/tmp/state"), "10.0.0.1")
+        path = config_document.document_path(Path("/tmp/state"), "10.0.0.1")
         self.assertEqual(path, Path("/tmp/state/config-10.0.0.1.json"))
 
     def test_ipv6_host_is_slugified(self):
-        path = configfile.document_path(Path("/tmp/state"), "fe80::1")
+        path = config_document.document_path(Path("/tmp/state"), "fe80::1")
         self.assertEqual(path.name, "config-fe80-1.json")
 
 
@@ -762,7 +762,7 @@ class OrderedSectionsTests(unittest.TestCase):
     def test_schema_order_then_leftovers(self):
         sections = {"Zebra": 1, "NTP": 2, "General": 3}
         self.assertEqual(
-            configfile.ordered_sections(sections),
+            config_document.ordered_sections(sections),
             ["General", "NTP", "Zebra"],
         )
 

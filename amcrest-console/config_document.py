@@ -34,13 +34,13 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-import cgi_config
+import config_codec
 import schemas
 import state
 from camera import CameraClient, CameraError
 from redact import redact_text, sanitize
 
-LOG = logging.getLogger("amcrest.configfile")
+LOG = logging.getLogger("amcrest.config_document")
 
 NAS_SECTION = "NAS"
 NAS_VERIFY_RETRY_DELAY = 0.5
@@ -84,7 +84,7 @@ def section_payload(
         "redacted": []
         if include_secrets
         else schemas.redacted_keys(name, values),
-        "revision": cgi_config.revision(values),
+        "revision": config_codec.revision(values),
         "duplicates": list(duplicates or []),
         "warning": schemas.SECTION_WARNINGS.get(name),
     }
@@ -338,7 +338,7 @@ def write_and_verify(
             )
         )
 
-    expected = cgi_config.apply_changes(name, live_values, changes)
+    expected = config_codec.apply_changes(name, live_values, changes)
     try:
         after = client.get_section(name)
     except CameraError as error:
@@ -465,10 +465,10 @@ def apply_section(
         )
 
     try:
-        normalized = cgi_config.diff_changes(
+        normalized = config_codec.diff_changes(
             name, section["values"], changes, display=True
         )
-    except cgi_config.ConfigError as error:
+    except config_codec.ConfigError as error:
         return result(HTTPStatus.BAD_REQUEST, {"error": str(error)})
 
     if not normalized:
@@ -604,9 +604,9 @@ def plan_writes(
                 )
                 continue
             target = writable_values(name, sections[name].get("values") or {})
-            changes = cgi_config.diff_changes(name, live["values"], target)
+            changes = config_codec.diff_changes(name, live["values"], target)
         except (
-            cgi_config.ConfigError,
+            config_codec.ConfigError,
             schemas.SchemaError,
             CameraError,
         ) as error:

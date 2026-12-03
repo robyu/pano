@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-import cgi_config
+import config_codec
 from mask import COLS, ROWS, ascii_mask, decode_region_rows, mirror_region_values
 from redact import loggable, redact_text, sanitize
 from schedule import (
@@ -560,7 +560,7 @@ class CameraClient:
             "values": values,
             "duplicates": duplicates,
             "raw": text,
-            "revision": cgi_config.revision(values),
+            "revision": config_codec.revision(values),
         }
 
     def get_storage_schedule(self) -> Dict[str, Any]:
@@ -573,7 +573,7 @@ class CameraClient:
             "values": values,
             "duplicates": [],
             "raw": "",
-            "revision": cgi_config.revision(values),
+            "revision": config_codec.revision(values),
             "raw_values": storage_schedule_raw_values(
                 record_table, snap_table
             ),
@@ -641,7 +641,7 @@ class CameraClient:
                 "CGI section write skipped name=Encode; using RPC2 full-table write"
             )
             return self.set_section_via_rpc(name, changes)
-        params = cgi_config.params_for_cgi(changes)
+        params = config_codec.params_for_cgi(changes)
         self.log.info(
             "CGI section write name=%s keys=%d changed=%s",
             name,
@@ -677,8 +677,8 @@ class CameraClient:
             )
         for key, value in changes.items():
             try:
-                cgi_config.set_table_value(table, name, key, value)
-            except cgi_config.ConfigError as error:
+                config_codec.set_table_value(table, name, key, value)
+            except config_codec.ConfigError as error:
                 raise CameraError(str(error))
         if timeout is None:
             self.rpc_set_config(name, table)
@@ -784,8 +784,8 @@ class CameraClient:
         desired = copy.deepcopy(table)
         try:
             for key, value in changes.items():
-                cgi_config.set_table_value(desired, "NAS", key, value)
-        except cgi_config.ConfigError as error:
+                config_codec.set_table_value(desired, "NAS", key, value)
+        except config_codec.ConfigError as error:
             raise CameraError(str(error))
         return desired == table
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import configfile
+import config_document
 import mask
 import models
 import state
@@ -109,8 +109,8 @@ class MirrorStore:
         raw_values: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         configuration = dict(self.mirror_configuration())
-        configuration[configfile.configuration_key(name)] = (
-            configfile.section_payload(
+        configuration[config_document.configuration_key(name)] = (
+            config_document.section_payload(
                 name,
                 values,
                 duplicates=duplicates,
@@ -208,7 +208,7 @@ class MirrorStore:
         include_secrets: bool = False,
     ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
         mirror = self.load_mirror() if use_mirror else None
-        return configfile.read_document(
+        return config_document.read_document(
             client,
             self.camera_meta(),
             mirror=mirror,
@@ -218,7 +218,7 @@ class MirrorStore:
     def write_backup(
         self, client: Any
     ) -> Tuple[Path, Dict[str, Any]]:
-        return configfile.write_backup(
+        return config_document.write_backup(
             client,
             self.camera_meta(),
             self.backup_dir,
