@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlsplit
 import cgi_config
 import configfile
 import mask
+import mirror_store
 import schemas
 import state
 from camera import (
@@ -177,6 +178,9 @@ class ConsoleServer(ThreadingHTTPServer):
         self.backup_dir = (
             Path(backup_dir) if backup_dir else state.DEFAULT_BACKUP_DIR
         )
+        self.mirror = mirror_store.MirrorStore(
+            self.state_path, self.camera_config, self.backup_dir, ui=True
+        )
         self.suspend_nas_enabled = bool(suspend_nas)
         self.nas_lock = threading.Lock()
         self.session: Optional[Dict[str, Any]] = None
@@ -249,62 +253,13 @@ class ConsoleServer(ThreadingHTTPServer):
                 LOG.info("console session cleared")
 
     def load_mirror(self) -> Optional[Dict[str, Any]]:
-        if self.state_path is None:
-            return None
-        return state.load(self.state_path)
+        return self.mirror.load_mirror()
 
     def camera_meta(self) -> Dict[str, Any]:
-        config = self.camera_config
-        existing = self.load_mirror() or {}
-        previous = existing.get("camera") or {}
-        return {
-            "name": self.name,
-            "host": config.get("host"),
-            "port": int(config.get("port", 80)),
-            "model": config.get("model") or previous.get("model"),
-            "firmware": previous.get("firmware"),
-        }
+        return self.mirror.camera_meta()
 
     def build_motion(self, motion: Dict[str, Any]) -> Dict[str, Any]:
-        result: Dict[str, Any] = {
-            "enable": motion.get("enable"),
-            "level": motion.get("level"),
-            "legacy": None,
-            "windows": [],
-        }
-        legacy = motion.get("legacy")
-        if legacy and len(legacy) == mask.ROWS:
-            try:
-                values = [int(value) for value in legacy]
-                rows = mask.decode(values)
-            except (TypeError, ValueError) as error:
-                raise CameraError(
-                    "camera returned a malformed legacy motion mask: {}".format(
-                        error
-                    )
-                )
-            result["legacy"] = {
-                "region_values": values,
-                "rows": rows,
-                "revision": mask.revision_from_regions(values),
-                "ascii": mask.ascii(rows),
-            }
-        for window in motion.get("windows") or []:
-            item = {
-                "id": window.get("id"),
-                "name": window.get("name"),
-                "sensitive": window.get("sensitive"),
-                "threshold": window.get("threshold"),
-                "readonly": True,
-            }
-            regions = window.get("regions")
-            if regions:
-                try:
-                    item["rows"] = mask.decode([int(value) for value in regions])
-                except (mask.MaskError, TypeError, ValueError):
-                    item["rows"] = None
-            result["windows"].append(item)
-        return result
+        return self.mirror.build_motion(motion)
 
     def save_motion(
         self,
@@ -313,19 +268,12 @@ class ConsoleServer(ThreadingHTTPServer):
         last_apply: Optional[str] = None,
         stale: bool = False,
     ) -> Dict[str, Any]:
-        existing = self.load_mirror() or {}
-        configuration = dict(existing.get("configuration") or {})
-        configuration["MotionDetect"] = self.build_motion(motion)
-        doc = state.new_mirror(
-            self.camera_meta(),
-            configuration,
-            stale=stale,
+        return self.mirror.save_motion(
+            motion,
             verified=verified,
             last_apply=last_apply,
+            stale=stale,
         )
-        if self.state_path is not None:
-            state.save(self.state_path, doc)
-        return doc
 
     @staticmethod
     def configuration_key(name: str) -> str:
@@ -362,26 +310,16 @@ class ConsoleServer(ThreadingHTTPServer):
         raw_tables: Optional[Dict[str, Any]] = None,
         raw_values: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        existing = self.load_mirror() or {}
-        configuration = dict(existing.get("configuration") or {})
-        configuration[self.configuration_key(name)] = self.config_section(
+        return self.mirror.save_section(
             name,
             values,
             duplicates=duplicates,
+            verified=verified,
+            last_apply=last_apply,
             stale=stale,
             raw_tables=raw_tables,
             raw_values=raw_values,
         )
-        doc = state.new_mirror(
-            self.camera_meta(),
-            configuration,
-            stale=stale,
-            verified=verified,
-            last_apply=last_apply,
-        )
-        if self.state_path is not None:
-            state.save(self.state_path, doc)
-        return doc
 
     def suspend_nas(self, client: CameraClient) -> Dict[str, Any]:
         """Disable every live ``NAS[n].Enable`` and cache the original values."""
@@ -504,45 +442,17 @@ class ConsoleServer(ThreadingHTTPServer):
     def backup_document(
         self, client: CameraClient, use_mirror: bool = True
     ) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
-        sections, errors = self.read_sections(client)
-        if use_mirror and errors:
-            existing = self.load_mirror() or {}
-            configuration = existing.get("configuration") or {}
-            for item in errors:
-                name = item["section"]
-                stored = configuration.get(self.configuration_key(name))
-                if stored:
-                    sections[name] = stored
-        doc = state.new_backup(
-            self.camera_meta(),
-            sections,
-            complete=not errors,
-            stale=bool(errors),
-        )
-        if errors:
-            doc["errors"] = errors
-        return doc, errors
+        return self.mirror.backup_document(client, use_mirror=use_mirror)
 
     def write_backup(
         self, client: CameraClient
     ) -> Tuple[Path, Dict[str, Any]]:
-        return configfile.write_backup(
-            client,
-            self.camera_meta(),
-            self.backup_dir,
-            str(self.camera_config.get("host") or ""),
-        )
+        return self.mirror.write_backup(client)
 
     def mirror_meta(
         self, doc: Optional[Dict[str, Any]] = None, stale: bool = False
     ) -> Dict[str, Any]:
-        mirror = (doc or {}).get("mirror") or {}
-        return {
-            "path": str(self.state_path) if self.state_path else None,
-            "updated": mirror.get("updated"),
-            "last_apply": mirror.get("last_apply"),
-            "stale": bool(stale or mirror.get("stale")),
-        }
+        return self.mirror.mirror_meta(doc, stale=stale)
 
 
 class ConsoleHandler(BaseHTTPRequestHandler):

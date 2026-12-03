@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cgi_config
 import configfile
 import credentials
+import mirror_store
 import schemas
 import state
 from camera import AuthError, CameraClient, CameraError
@@ -375,64 +376,6 @@ def console_urls(bind_host: str, port: int) -> List[str]:
     return urls
 
 
-def camera_meta(
-    camera_config: Dict[str, Any],
-    state_path: Optional[Path],
-    client: Optional[CameraClient] = None,
-) -> Dict[str, Any]:
-    """Mirror/backup metadata, reusing the model and firmware already known."""
-    mirror = state.load(state_path) if state_path else None
-    previous = (mirror or {}).get("camera") or {}
-    model = camera_config.get("model") or previous.get("model")
-    firmware = previous.get("firmware")
-    if client is not None and (not model or not firmware):
-        try:
-            identity = client.identity()
-            magic = identity.get("magic") or {}
-            device = magic.get("getDeviceType") or {}
-            software = magic.get("getSoftwareVersion") or {}
-            model = model or (
-                device.get("type")
-                or device.get("deviceType")
-                or device.get("DeviceType")
-            )
-            firmware = firmware or software.get("version")
-        except CameraError:
-            pass
-    return {
-        "name": camera_config.get("host"),
-        "host": camera_config.get("host"),
-        "port": int(camera_config.get("port", 80)),
-        "model": model,
-        "firmware": firmware,
-    }
-
-
-def save_mirror(
-    state_path: Path,
-    meta: Dict[str, Any],
-    configuration: Dict[str, Any],
-    verified: bool = True,
-    stale: bool = False,
-    last_apply: Optional[str] = None,
-) -> None:
-    doc = state.new_mirror(
-        meta,
-        configuration,
-        stale=stale,
-        verified=verified,
-        last_apply=last_apply,
-    )
-    state.save(state_path, doc)
-
-
-def mirror_configuration(state_path: Optional[Path]) -> Dict[str, Any]:
-    if not state_path:
-        return {}
-    mirror = state.load(state_path)
-    return (mirror or {}).get("configuration") or {}
-
-
 def batch_config_read(
     client: CameraClient,
     meta: Dict[str, Any],
@@ -440,14 +383,11 @@ def batch_config_read(
     state_path: Optional[Path],
     include_secrets: bool,
 ) -> int:
-    sections, errors = configfile.read_sections(
-        client, include_secrets=include_secrets
+    store = mirror_store.MirrorStore(state_path, meta)
+    doc, errors = store.backup_document(
+        client, use_mirror=True, include_secrets=include_secrets
     )
-    doc = state.new_backup(
-        meta, sections, complete=not errors, stale=bool(errors)
-    )
-    if errors:
-        doc["errors"] = errors
+    sections = doc.get("sections") or {}
     try:
         state.save(
             config_path, doc, sanitize_values=not include_secrets
@@ -459,12 +399,12 @@ def batch_config_read(
         )
         return EXIT_CONFIG_FILE
 
-    if state_path:
+    if store.state_path:
         configuration = {
             configfile.configuration_key(name): payload
             for name, payload in sections.items()
         }
-        save_mirror(state_path, meta, configuration)
+        store.save_configuration(configuration)
 
     keys = sum(
         len(payload.get("values") or {}) for payload in sections.values()
@@ -499,6 +439,7 @@ def batch_config_write(
     backup_dir: Path,
     dry_run: bool,
 ) -> int:
+    store = mirror_store.MirrorStore(state_path, meta, backup_dir)
     try:
         doc = configfile.load_document(config_path)
     except configfile.ConfigFileError as error:
@@ -592,12 +533,7 @@ def batch_config_write(
         return EXIT_OK if not plan_errors else EXIT_WRITE
 
     try:
-        backup_path, _backup = configfile.write_backup(
-            client,
-            meta,
-            backup_dir,
-            str(meta.get("host") or ""),
-        )
+        backup_path, _backup = store.write_backup(client)
     except CameraError as error:
         print("cannot create a pre-write backup: {}".format(error), file=sys.stderr)
         return EXIT_WRITE
@@ -607,7 +543,7 @@ def batch_config_write(
     for item in report["errors"]:
         print("Error: {}: {}".format(item["section"], item["error"]), file=sys.stderr)
 
-    configuration = mirror_configuration(state_path)
+    configuration = store.mirror_configuration()
     for result in report["results"]:
         name = result["name"]
         values = result.get("values") or {}
@@ -640,16 +576,14 @@ def batch_config_write(
         else:
             print("{}: unchanged".format(name))
 
-    if state_path:
-        save_mirror(
-            state_path,
-            meta,
+    if store.state_path:
+        store.save_configuration(
             configuration,
             verified=report["verified"],
             stale=bool(report["errors"]),
             last_apply=state.now_iso(),
         )
-        print("Mirror: {}".format(state_path))
+        print("Mirror: {}".format(store.state_path))
 
     changed = configfile.changed_results(report["results"])
     print(
@@ -834,6 +768,7 @@ def set_config_item(
     allow_network: bool,
 ) -> int:
     """Change one configuration item and verify it, with a pre-write backup."""
+    store = mirror_store.MirrorStore(state_path, meta, backup_dir)
     try:
         section_name = schemas.section_for_key(key)
     except schemas.SchemaError as error:
@@ -872,19 +807,15 @@ def set_config_item(
 
     if not changes:
         print("{}: unchanged".format(key))
-        if state_path:
-            configuration = mirror_configuration(state_path)
-            configuration[configfile.configuration_key(section_name)] = (
-                configfile.section_payload(
-                    section_name,
-                    section["values"],
-                    duplicates=section["duplicates"],
-                    raw_tables=section.get("raw_tables"),
-                    raw_values=section.get("raw_values"),
-                )
+        if store.state_path:
+            store.save_section(
+                section_name,
+                section["values"],
+                duplicates=section["duplicates"],
+                raw_tables=section.get("raw_tables"),
+                raw_values=section.get("raw_values"),
             )
-            save_mirror(state_path, meta, configuration)
-            print("Mirror: {}".format(state_path))
+            print("Mirror: {}".format(store.state_path))
         return EXIT_OK
 
     error = general_lockout_error(section_name, section["values"], changes)
@@ -907,12 +838,7 @@ def set_config_item(
     backup_path: Optional[Path] = None
     if section_name in schemas.DANGEROUS_SECTIONS:
         try:
-            backup_path, _backup = configfile.write_backup(
-                client,
-                meta,
-                backup_dir,
-                str(meta.get("host") or ""),
-            )
+            backup_path, _backup = store.write_backup(client)
         except CameraError as error:
             print(
                 "cannot create a pre-write backup: {}".format(error),
@@ -940,26 +866,17 @@ def set_config_item(
             file=sys.stderr,
         )
 
-    if state_path:
-        configuration = mirror_configuration(state_path)
-        configuration[configfile.configuration_key(section_name)] = (
-            configfile.section_payload(
-                section_name,
-                result.get("values") or {},
-                duplicates=result.get("duplicates"),
-                stale=not result["verified"],
-                raw_tables=result.get("raw_tables"),
-                raw_values=result.get("raw_values"),
-            )
-        )
-        save_mirror(
-            state_path,
-            meta,
-            configuration,
+    if store.state_path:
+        store.save_section(
+            section_name,
+            result.get("values") or {},
+            duplicates=result.get("duplicates"),
             verified=result["verified"],
             stale=not result["verified"],
+            raw_tables=result.get("raw_tables"),
+            raw_values=result.get("raw_values"),
         )
-        print("Mirror: {}".format(state_path))
+        print("Mirror: {}".format(store.state_path))
 
     if result["disconnected"]:
         return EXIT_UNREACHABLE
@@ -1015,7 +932,9 @@ def run_set(
         print("--set must be KEY=VALUE", file=sys.stderr)
         return EXIT_KEY
     key, value = parsed
-    meta = camera_meta(camera_config, state_path, client)
+    meta = mirror_store.MirrorStore(
+        state_path, camera_config, backup_dir
+    ).camera_meta(client)
     logger.info(
         "single set camera=%s key=%s dry_run=%s network=%s",
         camera_ip,
@@ -1051,7 +970,9 @@ def run_batch(
     if error is not None:
         return error
 
-    meta = camera_meta(camera_config, state_path, client)
+    meta = mirror_store.MirrorStore(
+        state_path, camera_config, backup_dir
+    ).camera_meta(client)
     logger.info(
         "batch mode config=%s file=%s camera=%s model=%s",
         args.config,
