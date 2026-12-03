@@ -66,11 +66,11 @@
   var configInputs = {};
   var configRevision = null;
   var configStale = false;
+  var configRequestId = 0;
 
   var maskRows = null;
   var baseRows = null;
   var maskRevision = null;
-  var mirrorPath = null;
   var maskStale = false;
   var mode = "paint";
   var dragging = false;
@@ -87,10 +87,24 @@
   var nasRestorePoll = null;
 
   function api(path, options) {
-    return fetch(BASE + path, options).then(function (response) {
+    options = options || {};
+    var controller = new AbortController();
+    var init = {};
+    Object.keys(options).forEach(function (key) {
+      if (key !== "timeout") { init[key] = options[key]; }
+    });
+    init.signal = controller.signal;
+    var timer = window.setTimeout(function () {
+      controller.abort();
+    }, options.timeout || 60000);
+    return fetch(BASE + path, init).then(function (response) {
       return response.json().catch(function () {
         return {};
       }).then(function (body) {
+        window.clearTimeout(timer);
+        if (response.status === 401 && path !== "api/login") {
+          showLogin();
+        }
         if (!response.ok) {
           var error = new Error(body.error || ("HTTP " + response.status));
           error.status = response.status;
@@ -99,6 +113,9 @@
         }
         return body;
       });
+    }).catch(function (error) {
+      window.clearTimeout(timer);
+      throw error;
     });
   }
 
@@ -148,11 +165,40 @@
     configLoaded = false;
     configSection = null;
     configSections = [];
+    configFields = [];
+    configInputs = {};
+    configRevision = null;
+    configStale = false;
+    configRequestId += 1;
+    configApply.disabled = true;
+    configDirty.textContent = "";
     configStatus.textContent = "";
     configError.textContent = "";
-    configForm.textContent = "";
+    clearElement(configForm);
     configRaw.textContent = "";
-    configSectionsEl.textContent = "";
+    clearElement(configSectionsEl);
+    maskRows = null;
+    baseRows = null;
+    maskRevision = null;
+    maskStale = false;
+    regionWindows = [];
+    regionHasCells = false;
+    cellNodes = [];
+    clearElement(overlay);
+    clearElement(regionOverlay);
+    clearElement(regionLegend);
+    status.textContent = "";
+    motionStatus.textContent = "";
+    motionError.textContent = "";
+    mirrorInfo.textContent = "";
+    regionStatus.textContent = "";
+    regionError.textContent = "";
+    maskCount.textContent = "";
+    if (snapshotUrl) {
+      URL.revokeObjectURL(snapshotUrl);
+      snapshotUrl = null;
+      snapshot.removeAttribute("src");
+    }
     selectView("motion");
     loginPassword.focus();
   }
@@ -212,6 +258,7 @@
       if (!configSection || configSection.name !== "NAS") { return; }
       if (Object.keys(collectConfigChanges()).length) { return; }
       api("api/config?name=NAS").then(function (data) {
+        if (!configSection || configSection.name !== "NAS") { return; }
         var section = data.section || {};
         var values = section.values || {};
         if (nasEnableStateMatches(values, expected) || remaining <= 0) {
@@ -276,7 +323,6 @@
           status.textContent =
             "Snapshot loaded; NAS/FTP was temporarily disabled for this refresh.";
         }
-        finishSnapshot();
         scheduleNasRestorePoll(nasBefore);
       });
     }).catch(function (error) {
@@ -301,6 +347,24 @@
     finishSnapshot();
   });
 
+  function clearElement(element) {
+    while (element.firstChild) {
+      element.removeChild(element.firstChild);
+    }
+  }
+
+  function normalizeBoolean(value) {
+    var text = String(value === null || value === undefined ? "" : value)
+      .trim().toLowerCase();
+    if (text === "1" || text === "true" || text === "yes" || text === "on") {
+      return "true";
+    }
+    if (text === "0" || text === "false" || text === "no" || text === "off") {
+      return "false";
+    }
+    return value;
+  }
+
   function cloneRows(rows) {
     return rows.map(function (row) { return row.slice(); });
   }
@@ -319,6 +383,16 @@
 
   function isDirty() {
     return Boolean(maskRows && baseRows && !rowsEqual(maskRows, baseRows));
+  }
+
+  function hasUnsavedConfig() {
+    return Boolean(
+      configSection && Object.keys(collectConfigChanges()).length
+    );
+  }
+
+  function hasUnsavedChanges() {
+    return isDirty() || hasUnsavedConfig();
   }
 
   function setMode(next) {
@@ -349,9 +423,7 @@
   }
 
   function buildOverlay() {
-    while (overlay.firstChild) {
-      overlay.removeChild(overlay.firstChild);
-    }
+    clearElement(overlay);
     cellNodes = [];
     var namespace = "http://www.w3.org/2000/svg";
     for (var row = 0; row < ROWS; row += 1) {
@@ -385,7 +457,6 @@
   function renderMotion(data) {
     var motion = data.motion || {};
     var legacy = motion.legacy;
-    mirrorPath = (data.mirror && data.mirror.path) || null;
     maskStale = Boolean(
       motion.stale || (data.mirror && data.mirror.stale)
     );
@@ -401,7 +472,7 @@
       motionError.textContent = "This camera did not report a legacy motion mask.";
       buildRegionOverlay();
       renderRegionLegend();
-      updateMirrorInfo(data.mirror);
+      mirrorInfo.textContent = formatMirror(data.mirror);
       syncOverlays();
       return;
     }
@@ -413,18 +484,8 @@
     renderOverlay();
     buildRegionOverlay();
     renderRegionLegend();
-    updateMirrorInfo(data.mirror);
+    mirrorInfo.textContent = formatMirror(data.mirror);
     syncOverlays();
-  }
-
-  function updateMirrorInfo(meta) {
-    if (!meta) { mirrorInfo.textContent = ""; return; }
-    var parts = [];
-    if (meta.path) { parts.push("Mirror: " + meta.path); }
-    if (meta.updated) { parts.push("updated " + meta.updated); }
-    if (meta.last_apply) { parts.push("last apply " + meta.last_apply); }
-    if (meta.stale) { parts.push("STALE"); }
-    mirrorInfo.textContent = parts.join(" \u00b7 ");
   }
 
   function syncOverlays() {
@@ -447,26 +508,40 @@
     }
   }
 
-  function onTabKey(event) {
+  function onRovingTabKey(
+    event, firstTab, secondTab, selectFirst, selectSecond
+  ) {
     if (event.key === "Home") {
       event.preventDefault();
-      selectTab("legacy", true);
+      selectFirst(true);
     } else if (event.key === "End") {
       event.preventDefault();
-      selectTab("regions", true);
+      selectSecond(true);
     } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
-      var legacy = tabLegacy.getAttribute("aria-selected") === "true";
-      selectTab(legacy ? "regions" : "legacy", true);
+      var firstActive = firstTab.getAttribute("aria-selected") === "true";
+      (firstActive ? selectSecond : selectFirst)(true);
     }
   }
 
-  function countRows(rows) {
-    var total = 0;
-    rows.forEach(function (row) {
-      row.forEach(function (cell) { total += cell ? 1 : 0; });
-    });
-    return total;
+  function onTabKey(event) {
+    onRovingTabKey(
+      event,
+      tabLegacy,
+      tabRegions,
+      function (focus) { selectTab("legacy", focus); },
+      function (focus) { selectTab("regions", focus); }
+    );
+  }
+
+  function onViewKey(event) {
+    onRovingTabKey(
+      event,
+      viewMotion,
+      viewConfig,
+      function (focus) { selectView("motion", focus); },
+      function (focus) { selectView("config", focus); }
+    );
   }
 
   function flipRows(rows) {
@@ -474,9 +549,7 @@
   }
 
   function clearRegionOverlay() {
-    while (regionOverlay.firstChild) {
-      regionOverlay.removeChild(regionOverlay.firstChild);
-    }
+    clearElement(regionOverlay);
     regionHasCells = false;
   }
 
@@ -508,9 +581,7 @@
   }
 
   function renderRegionLegend() {
-    while (regionLegend.firstChild) {
-      regionLegend.removeChild(regionLegend.firstChild);
-    }
+    clearElement(regionLegend);
     regionStatus.textContent = maskStale ? "stale mirror (read-only)" : "";
     if (!regionWindows.length) {
       regionError.textContent = "This camera did not report region windows.";
@@ -527,7 +598,7 @@
       if (window.sensitive) { parts.push("sensitive " + window.sensitive); }
       if (window.threshold) { parts.push("threshold " + window.threshold); }
       if (window.rows) {
-        parts.push(countRows(window.rows) + " cells");
+        parts.push(countCells(window.rows) + " cells");
       } else {
         parts.push("region grid unavailable");
       }
@@ -539,6 +610,10 @@
   }
 
   function loadMotion() {
+    if (isDirty() &&
+        !window.confirm("Discard unsaved motion mask changes?")) {
+      return;
+    }
     motionError.textContent = "";
     motionReload.disabled = true;
     beginBusy("Loading motion mask\u2026");
@@ -546,14 +621,16 @@
       motionError.textContent = error.message;
       maskRows = null;
       baseRows = null;
+      maskRevision = null;
+      maskStale = false;
       applyButton.disabled = true;
       regionWindows = [];
       clearRegionOverlay();
-      while (regionLegend.firstChild) {
-        regionLegend.removeChild(regionLegend.firstChild);
-      }
+      clearElement(regionLegend);
       regionStatus.textContent = "";
       regionError.textContent = error.message;
+      motionStatus.textContent = "";
+      mirrorInfo.textContent = "";
       syncOverlays();
     }).then(function () {
       motionReload.disabled = false;
@@ -612,7 +689,7 @@
 
   motionReload.addEventListener("click", loadMotion);
 
-  document.getElementById("mask-clear").addEventListener("click", function () {
+  clearButton.addEventListener("click", function () {
     if (!maskRows || maskStale) { return; }
     for (var row = 0; row < ROWS; row += 1) {
       for (var col = 0; col < COLS; col += 1) {
@@ -622,7 +699,7 @@
     renderOverlay();
   });
 
-  document.getElementById("mask-invert").addEventListener("click", function () {
+  invertButton.addEventListener("click", function () {
     if (!maskRows || maskStale) { return; }
     for (var row = 0; row < ROWS; row += 1) {
       for (var col = 0; col < COLS; col += 1) {
@@ -632,7 +709,7 @@
     renderOverlay();
   });
 
-  document.getElementById("mask-revert").addEventListener("click", function () {
+  revertButton.addEventListener("click", function () {
     if (!baseRows || maskStale) { return; }
     maskRows = cloneRows(baseRows);
     renderOverlay();
@@ -716,9 +793,7 @@
     api("api/config").then(function (data) {
       configSections = data.sections || [];
       configLoaded = true;
-      while (configSectionsEl.firstChild) {
-        configSectionsEl.removeChild(configSectionsEl.firstChild);
-      }
+      clearElement(configSectionsEl);
       configSections.forEach(function (section) {
         var button = document.createElement("button");
         button.type = "button";
@@ -770,15 +845,25 @@
   }
 
   function selectConfigSection(name) {
+    if (configSection && configSection.name !== name &&
+        Object.keys(collectConfigChanges()).length &&
+        !window.confirm("Discard unsaved changes?")) {
+      return;
+    }
+    configRequestId += 1;
+    var requestId = configRequestId;
     configStatus.textContent = "Loading " + name + "...";
     configError.textContent = "";
     markActiveSection(name);
     beginBusy("Loading " + name + "\u2026");
     api("api/config?name=" + encodeURIComponent(name)).then(function (data) {
+      if (requestId !== configRequestId) { return; }
       renderConfig(data.section, data.mirror);
     }).catch(function (error) {
+      if (requestId !== configRequestId) { return; }
       configStatus.textContent = "";
       configError.textContent = error.message;
+      if (configSection) { markActiveSection(configSection.name); }
     }).then(function () {
       endBusy();
     });
@@ -814,14 +899,17 @@
         option.textContent = choice;
         input.appendChild(option);
       });
-      if (field.type === "select" && field.value &&
-          choices.indexOf(field.value) === -1) {
+      var selected = field.type === "boolean"
+        ? normalizeBoolean(field.value)
+        : field.value;
+      if (field.type === "select" && selected &&
+          choices.indexOf(selected) === -1) {
         var extra = document.createElement("option");
-        extra.value = field.value;
-        extra.textContent = field.value;
+        extra.value = selected;
+        extra.textContent = selected;
         input.appendChild(extra);
       }
-      input.value = field.value || (choices.length ? choices[0] : "");
+      input.value = selected || (choices.length ? choices[0] : "");
       input.addEventListener("change", updateConfigDirty);
     } else {
       input = document.createElement("input");
@@ -855,6 +943,7 @@
       input.addEventListener("change", updateConfigDirty);
     }
     input.setAttribute("data-key", field.key);
+    input.setAttribute("data-initial", input.value);
     if (field.controlled_by) {
       input.setAttribute("data-controller", field.controlled_by);
       input.title = "Disabled while DHCP is enabled.";
@@ -890,9 +979,7 @@
     configRaw.textContent = JSON.stringify(
       rawConfigValues(section), null, 2
     );
-    while (configForm.firstChild) {
-      configForm.removeChild(configForm.firstChild);
-    }
+    clearElement(configForm);
     var groups = {};
     var groupOrder = [];
     configFields.forEach(function (field) {
@@ -948,8 +1035,8 @@
         if (value) { changes[field.key] = value; }
         return;
       }
-      var original = field.value === null || field.value === undefined
-        ? "" : String(field.value);
+      var original = input.getAttribute("data-initial");
+      if (original === null) { original = ""; }
       if (String(value) !== original) {
         changes[field.key] = value;
       }
@@ -980,8 +1067,15 @@
 
   viewMotion.addEventListener("click", function () { selectView("motion"); });
   viewConfig.addEventListener("click", function () { selectView("config"); });
+  viewMotion.addEventListener("keydown", onViewKey);
+  viewConfig.addEventListener("keydown", onViewKey);
   configReload.addEventListener("click", function () {
-    if (configSection) { selectConfigSection(configSection.name); }
+    if (!configSection) { return; }
+    if (Object.keys(collectConfigChanges()).length &&
+        !window.confirm("Discard unsaved changes?")) {
+      return;
+    }
+    selectConfigSection(configSection.name);
   });
 
   configForm.addEventListener("change", function () {
@@ -1012,6 +1106,8 @@
         return;
       }
     }
+    var applySectionName = configSection.name;
+    var applyRequestId = configRequestId;
     configApply.disabled = true;
     configError.textContent = "";
     beginBusy("Applying configuration and verifying\u2026");
@@ -1019,13 +1115,16 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        name: configSection.name,
+        name: applySectionName,
         changes: changes,
         revision: configRevision,
         confirm: true,
         confirm_text: confirmText
       })
     }).then(function (result) {
+      var current = configRequestId === applyRequestId &&
+        configSection && configSection.name === applySectionName;
+      if (!current) { return; }
       if (result.section) {
         renderConfig(result.section, result.mirror);
       }
@@ -1040,6 +1139,9 @@
         configStatus.textContent += " Backup: " + result.backup;
       }
     }).catch(function (error) {
+      var current = configRequestId === applyRequestId &&
+        configSection && configSection.name === applySectionName;
+      if (!current) { return; }
       if (error.status === 409 && error.body && error.body.section) {
         renderConfig(error.body.section, error.body.mirror);
         configError.textContent =
@@ -1086,8 +1188,22 @@
   refreshButton.addEventListener("click", refreshSnapshot);
 
   document.getElementById("logout").addEventListener("click", function () {
+    if (hasUnsavedChanges() &&
+        !window.confirm("Discard unsaved changes?")) {
+      return;
+    }
     api("api/logout", { method: "POST" }).then(showLogin).catch(showLogin);
   });
+
+  window.addEventListener("beforeunload", function (event) {
+    if (!hasUnsavedChanges()) { return; }
+    event.preventDefault();
+    event.returnValue = "";
+  });
+
+  var viewBox = "0 0 " + COLS + " " + ROWS;
+  overlay.setAttribute("viewBox", viewBox);
+  regionOverlay.setAttribute("viewBox", viewBox);
 
   selectTab("legacy");
   selectView("motion");

@@ -22,6 +22,11 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * agent-files/TODO.md - consolidated open TODO/verification items (live Record
   write, 943B fractional FPS, RPC2 table shapes, NAS TimeOut units, connection
   stability), each linking back to its source doc
+* agent-files/js-assessment.md - review of amcrest-console `static/app.js` with
+  the same criteria as `code-assessment.md`: layering, duplicated helpers,
+  dead code, data-loss paths, async races, geometry duplication in
+  `index.html`, accessibility, and missing JS tests; prioritized findings and
+  low-risk fixes, with the phased plan in `amcrest-console/refactor.md`
 * agent-files/amcrest-plugin.md - Amcrest/Dahua NPMedia browser plugin: packaging,
   NPAPI/Cocoa glue, JS API, SDK layers, Firefox 51 requirement, macOS 26 failure
 * agent-files/amcrest-modern-access.md - plan for replacing the plugin on ARM Mac:
