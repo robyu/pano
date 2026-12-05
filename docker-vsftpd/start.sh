@@ -41,4 +41,15 @@ then
     chmod 600 /etc/vsftpd/private/vsftpd.pkcs12
 fi
 
-&>/dev/null /usr/sbin/vsftpd $CONF_FILE
+/usr/sbin/vsftpd "$CONF_FILE" &
+VSFTPD_PID=$!
+trap 'kill "$VSFTPD_PID" 2>/dev/null' TERM INT
+
+/usr/sbin/logrotate -s /var/log/vsftpd/logrotate-vsftpd.status /etc/logrotate.d/vsftpd
+while :; do sleep 3600; /usr/sbin/logrotate -s /var/log/vsftpd/logrotate-vsftpd.status /etc/logrotate.d/vsftpd; done &
+LOGROTATE_PID=$!
+
+tail -n 0 -F /var/log/vsftpd/vsftpd.log &
+TAIL_PID=$!
+
+wait "$VSFTPD_PID"

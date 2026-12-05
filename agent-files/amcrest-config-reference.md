@@ -199,7 +199,7 @@ vsftpd container at `192.168.2.8:21`, one directory per camera.
 
 | Item | Console | 842 | 943 | Built-in web UI | Meaning |
 |---|---|---|---|---|---|
-| `NAS[n].Protocol` | select FTP/NFS/ISCSI/SMB (dangerous) | ✔ 4 slots: FTP, NFS, ISCSI, SMB | ✔ 3 slots: FTP, ISCSI, NFS | fixed per tab: FTP tab = slot 0, NAS tab = the NFS/iSCSI/SMB slots **[v]** | Storage protocol of the slot. The **SMB slot is NA on the 943B**. |
+| `NAS[n].Protocol` | select FTP/NFS/ISCSI/SMB (dangerous) | ✔ 4 slots: FTP, NFS, ISCSI, SMB | ✔ 3 slots: FTP, ISCSI, NFS | fixed per tab: FTP tab = slot 0, NAS tab = the NFS/iSCSI/SMB slots **[v]** | Storage protocol of the slot. The **SMB slot is NA on the 943B** — verified 2026-12-05 via live `--config read` on cam-07/08/09: each returns only `{FTP, ISCSI, NFS}` and no `NAS[3]`/SMB entry (SMB exists only on the 842 as `NAS[3]`). |
 | `NAS[n].Enable` | bool (dangerous) | ✔ slot 0 = `true`, 1-3 = `false` | ✔ slot 0 = `true`, 1-2 = `false` | `rs_tab_ftp_enable` (Setup FTP) / `rs_tab_network_enable` (Setup NAS) **[v]** | Turns the slot on. Slots 1+ are inert on every camera. |
 | `NAS[n].Address` | text (dangerous) | ✔ `192.168.2.8` | ✔ `192.168.2.8` | `rs_tab_ftp_address` / `rs_tab_network_address` (Server Address) **[v]** | Target host. FTP host for pano; unused slots hold `0.0.0.0` (943B) or empty (842). |
 | `NAS[n].Port` | number 1-65535 | ✔ `21` | ✔ `21` | `rs_tab_ftp_port` / `rs_tab_network_port` (Port) **[v]** | Target port. Unused slots carry the protocol default (21/3260/445). |

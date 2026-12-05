@@ -1,0 +1,9 @@
+/var/log/vsftpd/vsftpd.log {
+    size 10M
+    rotate 10
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+}

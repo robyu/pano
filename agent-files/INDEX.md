@@ -93,6 +93,9 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * agent-files/docker-cheatsheet.md - docker command reference from pano-log.pdf text
 * agent-files/update-docker-2026.md - executed 2026 Docker modernization plan (rel002
   bases, config bind-mount, toolchain caveats)
+* agent-files/samba-share.md - plan for a dockerized Samba share on chuyu-server
+  (dperson/servercontainers image, SMB3 TCP 445 only, no nmbd/NetBIOS, named
+  smb-config volume, uid/gid 1001 bind mount); open questions and DOIT-gated steps
 
 ## amcrest-console/
 * amcrest-console/README.md - run steps, LAN access, security model,
@@ -178,12 +181,14 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * docker-vsftpd/vsftp_ftps.conf - FTPS (explicit TLS) config
 * docker-vsftpd/vsftp_ftps_implicit.conf - FTPS (implicit TLS) config
 * docker-vsftpd/vsftp_ftps_tls.conf - FTPS with added TLS options
+* docker-vsftpd/logrotate-vsftpd - logrotate drop-in (10M/keep 10/copytruncate) for /var/log/vsftpd/vsftpd.log
 * docker-vsftpd/README.md - vsftpd image notes
 
 ## lighttpd-docker/
 * lighttpd-docker/Dockerfile - alpine:3.20 lighttpd image build
 * lighttpd-docker/.dockerignore - build context exclusions
 * lighttpd-docker/start.sh - container entrypoint
+* lighttpd-docker/logrotate-lighttpd - logrotate drop-in (10M/keep 10/copytruncate) for lighttpd access/error logs
 * lighttpd-docker/etc/lighttpd/lighttpd.conf - main lighttpd config
 * lighttpd-docker/etc/lighttpd/mime-types.conf - mime type map
 * lighttpd-docker/etc/lighttpd/mod_cgi.conf - CGI module config

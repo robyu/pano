@@ -1,6 +1,6 @@
 FROM almalinux:9@sha256:245f8aab832fe800aa42bdab5fad75ebbd8e0b4c9f24820a83c638b177857ae2
 
-RUN dnf -y install nano openssl vsftpd && dnf clean all
+RUN dnf -y install nano openssl vsftpd logrotate && dnf clean all
 
 #
 # match user id and group id with host
@@ -22,6 +22,8 @@ COPY vsftp.conf /etc/vsftp/vsftp.conf
 COPY vsftp_ftps.conf /etc/vsftp/vsftp_ftps.conf
 COPY vsftp_ftps_tls.conf /etc/vsftp/vsftp_ftps_tls.conf
 COPY vsftp_ftps_implicit.conf /etc/vsftp/vsftp_ftps_implicit.conf
+COPY logrotate-vsftpd /etc/logrotate.d/vsftpd
+RUN chmod 0644 /etc/logrotate.d/vsftpd
 COPY start.sh /
 
 RUN chmod +x /start.sh

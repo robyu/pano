@@ -6,7 +6,9 @@
       port range / exhaustion in `docker-vsftpd/vsftp*.conf`.
       Observed 2026-11-29 while verifying camera FTP uploads; cameras were
       still uploading normally at the time.
-- [ ] vsftpd: add log rotation (Docker log size/count or logrotate) so
-      vsftpd logs don't grow unbounded.
+- [x] vsftpd: add log rotation (Docker log size/count or logrotate) so
+      vsftpd logs don't grow unbounded. Done 2026-12-05: logrotate
+      (10M, keep 10, copytruncate) runs hourly in the container; entrypoint
+      also tails vsftpd.log to stdout via `tail -F`.
 
 - [ ] investigate possibility of using SMB instead of FTP

@@ -11,6 +11,7 @@ RUN apk add --no-cache \
 	lighttpd \
 	lighttpd-mod_auth \
 	apache2-utils \
+	logrotate \
 	nano \
 	tzdata
 
@@ -36,6 +37,8 @@ RUN addgroup -g $GROUP_ID www
 RUN adduser -G www -D -u $USER_ID www
 
 COPY etc/lighttpd/* /etc/lighttpd/
+COPY logrotate-lighttpd /etc/logrotate.d/lighttpd
+RUN chmod 0644 /etc/logrotate.d/lighttpd
 COPY start.sh /usr/local/bin/
 EXPOSE 80
 

@@ -1,0 +1,10 @@
+/var/log/lighttpd-access.log
+/var/log/lighttpd-error.log {
+    size 10M
+    rotate 10
+    compress
+    missingok
+    notifempty
+    copytruncate
+    su root root
+}
