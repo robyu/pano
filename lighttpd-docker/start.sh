@@ -11,7 +11,6 @@ lighttpd -D -f /etc/lighttpd/lighttpd.conf &
 LIGHTTPD_PID=$!
 trap 'kill "$LIGHTTPD_PID" 2>/dev/null' TERM INT
 
-logrotate -s /var/log/logrotate-lighttpd.status /etc/logrotate.d/lighttpd
 while :; do sleep 3600; logrotate -s /var/log/logrotate-lighttpd.status /etc/logrotate.d/lighttpd; done &
 
 tail -n 0 -F /var/log/lighttpd-access.log &

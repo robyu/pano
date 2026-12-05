@@ -1,9 +1,14 @@
-/var/log/vsftpd/vsftpd.log {
+/var/log/vsftpd/vsftpd.log
+/var/log/vsftpd/vsftpd-connection.log {
     size 10M
     rotate 10
     compress
     missingok
     notifempty
-    copytruncate
     su root root
+    postrotate
+        if [ -f /var/run/vsftpd/vsftpd.pid ]; then
+            kill -HUP "$(cat /var/run/vsftpd/vsftpd.pid)" 2>/dev/null || true
+        fi
+    endscript
 }

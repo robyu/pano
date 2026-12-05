@@ -5,6 +5,11 @@
     compress
     missingok
     notifempty
-    copytruncate
     su root root
+    create 0644 www www
+    postrotate
+        if [ -f /run/lighttpd.pid ]; then
+            kill -HUP "$(cat /run/lighttpd.pid)" 2>/dev/null || true
+        fi
+    endscript
 }

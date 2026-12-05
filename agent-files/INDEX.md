@@ -96,6 +96,17 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * agent-files/samba-share.md - plan for a dockerized Samba share on chuyu-server
   (dperson/servercontainers image, SMB3 TCP 445 only, no nmbd/NetBIOS, named
   smb-config volume, uid/gid 1001 bind mount); open questions and DOIT-gated steps
+* agent-files/vsftpd-throughput.md - camera-to-vsftpd throughput analysis from
+  the xferlog: no vsftpd rate-limiting, ~263 KB/s video average with a clean
+  IP2M-842 (~500-600 KB/s) vs IP3M-943B (~110-160 KB/s) split (camera-side FTP
+  client limit, not the link/vsftpd), 0.06% incomplete transfers are 0-byte
+  SIZE/REST resume checks, and connection diagnostics since 2026-12-05 go to a
+  separate rotated `vsftpd-connection.log` (dual_log_enable=YES)
+* agent-files/logging-summary.md - consolidated vsftpd/lighttpd logging
+  reference: log locations (container + shared 0777 host dir), xferlog vs
+  connection log, dual_log_enable, and the five stacked reasons logrotation
+  was hard (no cron/logrotate, world-writable drop-in, 0777 parent dir,
+  copytruncate, state-file collision)
 
 ## amcrest-console/
 * amcrest-console/README.md - run steps, LAN access, security model,
@@ -177,11 +188,11 @@ lighttpd web frontend, a vsFTPd server, and the pano python application (`pano/`
 * docker-vsftpd/Dockerfile - almalinux:9 vsftpd image build
 * docker-vsftpd/.dockerignore - build context exclusions
 * docker-vsftpd/start.sh - container entrypoint
-* docker-vsftpd/vsftp.conf - plain vsftpd config
+* docker-vsftpd/vsftp.conf - plain vsftpd config (dual_log_enable: xferlog + connection log)
 * docker-vsftpd/vsftp_ftps.conf - FTPS (explicit TLS) config
 * docker-vsftpd/vsftp_ftps_implicit.conf - FTPS (implicit TLS) config
 * docker-vsftpd/vsftp_ftps_tls.conf - FTPS with added TLS options
-* docker-vsftpd/logrotate-vsftpd - logrotate drop-in (10M/keep 10/copytruncate) for /var/log/vsftpd/vsftpd.log
+* docker-vsftpd/logrotate-vsftpd - logrotate drop-in (10M/keep 10/rename+postrotate SIGHUP) for /var/log/vsftpd/vsftpd.log and vsftpd-connection.log
 * docker-vsftpd/README.md - vsftpd image notes
 
 ## lighttpd-docker/

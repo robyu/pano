@@ -22,6 +22,8 @@ CRITICAL: you do not have sudo access. For operations requiring sudo access, ask
 ## Global Rules
 ### DOIT protocol
 Never modify documentation or scripts until the user types "doit".
+This protocol does not apply to creating or modifying agent-file documentation
+(files under agent-files/), which may be done without a "doit".
 
 ### Agent Self-documentation
 Write notes to your future self as markdown files in agent-files/.

@@ -43,13 +43,17 @@ fi
 
 /usr/sbin/vsftpd "$CONF_FILE" &
 VSFTPD_PID=$!
-trap 'kill "$VSFTPD_PID" 2>/dev/null' TERM INT
+mkdir -p /var/run/vsftpd
+echo "$VSFTPD_PID" > /var/run/vsftpd/vsftpd.pid
+trap 'kill "$VSFTPD_PID" 2>/dev/null; rm -f /var/run/vsftpd/vsftpd.pid' TERM INT
 
-/usr/sbin/logrotate -s /var/log/vsftpd/logrotate-vsftpd.status /etc/logrotate.d/vsftpd
 while :; do sleep 3600; /usr/sbin/logrotate -s /var/log/vsftpd/logrotate-vsftpd.status /etc/logrotate.d/vsftpd; done &
 LOGROTATE_PID=$!
 
 tail -n 0 -F /var/log/vsftpd/vsftpd.log &
 TAIL_PID=$!
+
+tail -n 0 -F /var/log/vsftpd/vsftpd-connection.log &
+TAIL_CONN_PID=$!
 
 wait "$VSFTPD_PID"
